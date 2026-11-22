@@ -48,8 +48,11 @@ fun shouldRecordPausedState(state: Int?): Boolean =
 /**
  * Decides whether a remembered session may be resumed when the break ends.
  *
- * Only a session that is still paused is resumed. Sessions that already play again (Douyin
- * restarts by itself) or have ended meanwhile are left alone.
+ * A session that still plays (or is broken) is left alone. Any other state is worth a play
+ * request: apps such as Bilibili drop their session to UNKNOWN while paused, and skipping the
+ * request there left the video paused after the break.
  */
-fun shouldResumeState(state: Int?): Boolean =
-    state == PlaybackState.STATE_PAUSED
+fun shouldResumeState(state: Int?): Boolean = when (state) {
+    PlaybackState.STATE_PLAYING, PlaybackState.STATE_BUFFERING, PlaybackState.STATE_ERROR -> false
+    else -> true
+}

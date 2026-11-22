@@ -72,18 +72,18 @@ class MediaPausePolicyTest {
     }
 
     @Test
-    fun resumesOnlySessionsThatAreStillPaused() {
+    fun resumesSessionsThatArePausedOrNoLongerReportAState() {
         assertTrue(shouldResumeState(PlaybackState.STATE_PAUSED))
+        assertTrue(shouldResumeState(PlaybackState.STATE_STOPPED))
+        assertTrue(shouldResumeState(PlaybackState.STATE_NONE))
+        assertTrue(shouldResumeState(null))
     }
 
     @Test
-    fun leavesPlayingBufferingAndEndedSessionsAlone() {
+    fun leavesPlayingBufferingAndBrokenSessionsAlone() {
         assertFalse(shouldResumeState(PlaybackState.STATE_PLAYING))
         assertFalse(shouldResumeState(PlaybackState.STATE_BUFFERING))
-        assertFalse(shouldResumeState(PlaybackState.STATE_STOPPED))
-        assertFalse(shouldResumeState(PlaybackState.STATE_NONE))
         assertFalse(shouldResumeState(PlaybackState.STATE_ERROR))
-        assertFalse(shouldResumeState(null))
     }
 
     @Test

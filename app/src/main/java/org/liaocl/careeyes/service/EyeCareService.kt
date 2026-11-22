@@ -37,6 +37,7 @@ import org.liaocl.careeyes.engine.TimerMode
 import org.liaocl.careeyes.engine.screenReturn
 import org.liaocl.careeyes.engine.timedPauseExpired
 import org.liaocl.careeyes.util.BreakVibration
+import org.liaocl.careeyes.util.MediaPauseJournal
 import org.liaocl.careeyes.util.PermissionUtils
 import kotlin.math.roundToInt
 
@@ -95,6 +96,16 @@ class EyeCareService : Service() {
     private var pauseStopJob: Job? = null
     private var pauseEndJob: Job? = null
     private var mediaPauseJob: Job? = null
+
+    /**
+     * Packages this break paused, kept in memory only. Restoring it from storage allowed a later
+     * resume pass to play a video the user had paused themselves, so it never outlives the break
+     * (or the process) that created it.
+     */
+    private var pausedMediaPackages: Set<String> = emptySet()
+
+    /** Bumped for every break so a stale resume pass cannot act on a newer break. */
+    private var breakGeneration: Int = 0
     private var breakFallbackJob: Job? = null
 
     private var focusSegmentStart: Long? = null
@@ -208,10 +219,6 @@ class EyeCareService : Service() {
                 schedulePauseEnd(settings.pausedUntilEpochMs)
                 schedulePauseStop()
             }
-            // A focus or idle state cannot own a paused media session; drop leftovers from a kill.
-            if (engine.state.value.mode == TimerMode.FOCUS || engine.state.value.mode == TimerMode.IDLE) {
-                clearPausedMedia()
-            }
         }
     }
 
@@ -274,7 +281,7 @@ class EyeCareService : Service() {
         pendingBreak = false
         persistRunning()
         dismissBreakActivity()
-        resumePausedMedia()
+        resumePausedMedia("focusRestart")
         afterStateChange()
     }
 
@@ -298,7 +305,7 @@ class EyeCareService : Service() {
         updateProgressJob()
         schedulePauseEnd(pausedUntil)
         schedulePauseStop()
-        if (skipBreak) resumePausedMedia()
+        if (skipBreak) resumePausedMedia("skipBreak")
     }
 
     private fun resumeTimer() {
@@ -321,7 +328,7 @@ class EyeCareService : Service() {
         val resumed = engine.state.value
         focusSegmentStart = if (resumed.mode == TimerMode.FOCUS) now() else null
         persistRunning()
-        if (resumed.mode == TimerMode.FOCUS) resumePausedMedia()
+        if (resumed.mode == TimerMode.FOCUS) resumePausedMedia("timerResume")
         afterStateChange()
         if (resumed.mode == TimerMode.BREAK) launchBreakActivity()
     }
@@ -340,19 +347,35 @@ class EyeCareService : Service() {
         focusSegmentStart = null
         pendingBreak = false
         engine.startBreak()
+        // A new break owns the pause bookkeeping from here on; leftovers from an earlier break
+        // must never drive a play request later.
+        breakGeneration += 1
+        pausedMediaPackages = emptySet()
         persistRunning()
         afterStateChange()
         if (settings.pauseVideoDuringBreak) {
             val pausePackages = settings.pauseAppPackages
             val debugLog = settings.mediaPauseDebugLog
+            mediaLog(
+                "breakStart durationMs=${engine.state.value.breakDurationMs} " +
+                    "whitelist=${pausePackages.size} debug=$debugLog",
+            )
             mediaPauseJob = scope.launch {
                 val paused = withContext(Dispatchers.IO) {
                     runCatching {
-                        MediaPauseController.pausePlaying(applicationContext, pausePackages, debugLog)
+                        MediaPauseController.pausePlaying(
+                            applicationContext,
+                            pausePackages,
+                            debugLog,
+                            isBreakActive = { engine.state.value.mode == TimerMode.BREAK },
+                        )
                     }.getOrDefault(emptySet())
                 }
-                if (paused.isNotEmpty()) persistPausedMedia(paused)
+                mediaLog("breakStart paused=${paused.joinToString(",")}")
+                if (paused.isNotEmpty()) pausedMediaPackages = pausedMediaPackages + paused
             }
+        } else {
+            mediaLog("breakStart pause disabled")
         }
         launchBreakActivity()
     }
@@ -370,7 +393,7 @@ class EyeCareService : Service() {
         focusSegmentStart = now()
         persistRunning()
         dismissBreakActivity()
-        resumePausedMedia()
+        resumePausedMedia("breakFinished")
         afterStateChange()
     }
 
@@ -388,7 +411,7 @@ class EyeCareService : Service() {
         focusSegmentStart = now()
         persistRunning()
         dismissBreakActivity()
-        resumePausedMedia()
+        resumePausedMedia("presetChanged")
         afterStateChange()
     }
 
@@ -408,7 +431,7 @@ class EyeCareService : Service() {
                 focusSegmentStart = null
             }
             dismissBreakActivity()
-            resumePausedMedia()
+            resumePausedMedia("settingsReload")
         }
         updateNotification()
         scheduleDeadline()
@@ -474,7 +497,7 @@ class EyeCareService : Service() {
         focusSegmentStart = now()
         persistRunning()
         dismissBreakActivity()
-        resumePausedMedia()
+        resumePausedMedia("breakEnded")
         afterStateChange()
         BreakVibration.vibrateOnce(this, settings.vibrateWhenBreakEnds)
     }
@@ -525,7 +548,7 @@ class EyeCareService : Service() {
                 focusSegmentStart = now()
                 persistRunning()
                 dismissBreakActivity()
-                clearPausedMediaAfterPauseSettles()
+                dropPausedMediaAfterPauseSettles()
                 afterStateChange()
             }
 
@@ -680,14 +703,11 @@ class EyeCareService : Service() {
         scope.launch { statsRepository.addFocusSeconds(seconds) }
     }
 
-    private fun persistPausedMedia(packages: Set<String>) {
-        if (packages.isEmpty()) return
-        settings = settings.copy(pausedMediaPackages = settings.pausedMediaPackages + packages)
-        scope.launch {
-            settingsRepository.update {
-                it.copy(pausedMediaPackages = it.pausedMediaPackages + packages)
-            }
-        }
+    /** Diagnostics for the media pause feature; only written while the user turned it on. */
+    private fun mediaLog(message: String) {
+        if (!settings.mediaPauseDebugLog) return
+        Log.i(TAG, "media: $message")
+        MediaPauseJournal.append(this, "media: $message")
     }
 
     /**
@@ -695,54 +715,70 @@ class EyeCareService : Service() {
      * after the break screen finishes, and some apps ignore a play request while backgrounded,
      * so the request waits until that app is back in the foreground, with a bounded retry window.
      */
-    private fun resumePausedMedia() {
+    private fun resumePausedMedia(reason: String) {
         val pauseJob = mediaPauseJob
-        if (pauseJob == null && settings.pausedMediaPackages.isEmpty()) return
+        val generation = breakGeneration
+        if (pauseJob == null && pausedMediaPackages.isEmpty()) {
+            mediaLog("resume($reason) skipped: nothing paused")
+            return
+        }
         val debugLog = settings.mediaPauseDebugLog
         scope.launch {
             // A break that ends immediately may still have its pause request in flight; wait for
             // it so the packages it paused are the ones resumed.
             pauseJob?.join()
-            // A new break may have started while waiting; leave its fresh pause alone.
-            if (engine.state.value.mode == TimerMode.BREAK) return@launch
-            val packages = settings.pausedMediaPackages
-            if (packages.isEmpty()) return@launch
-            clearPausedMedia()
+            // A new break may have started while waiting; leave its fresh pause alone. Skipping a
+            // break leaves the timer PAUSED, so that state must still resume playback.
+            val mode = engine.state.value.mode
+            if (mode == TimerMode.BREAK || mode == TimerMode.IDLE || generation != breakGeneration) {
+                mediaLog("resume($reason) skipped: mode=$mode generation=$generation/$breakGeneration")
+                return@launch
+            }
+            val packages = pausedMediaPackages
+            if (packages.isEmpty()) {
+                mediaLog("resume($reason) skipped: no packages")
+                return@launch
+            }
+            mediaLog("resume($reason) started packages=${packages.joinToString(",")}")
+            pausedMediaPackages = emptySet()
             for (waitMs in MEDIA_RESUME_DELAYS_MS) {
                 if (waitMs > 0L) delay(waitMs)
-                if (engine.state.value.mode == TimerMode.BREAK) return@launch
+                val currentMode = engine.state.value.mode
+                if (currentMode == TimerMode.BREAK || currentMode == TimerMode.IDLE ||
+                    generation != breakGeneration
+                ) {
+                    mediaLog("resume($reason) aborted: mode=$currentMode generation=$generation/$breakGeneration")
+                    return@launch
+                }
                 val foreground = withContext(Dispatchers.IO) {
                     runCatching { ForegroundApp.packageName(applicationContext) }.getOrNull()
                 }
-                if (foreground == null || foreground !in packages) continue
-                withContext(Dispatchers.IO) {
+                if (foreground == null || foreground !in packages) {
+                    mediaLog("resume($reason) waiting: foreground=$foreground after ${waitMs}ms")
+                    continue
+                }
+                val resumed = withContext(Dispatchers.IO) {
                     runCatching {
                         MediaPauseController.resumePlaying(applicationContext, packages, debugLog)
-                    }
+                    }.getOrDefault(emptySet())
                 }
+                mediaLog("resume($reason) done: foreground=$foreground resumed=${resumed.joinToString(",")}")
                 return@launch
             }
+            mediaLog("resume($reason) gave up: foreground never matched ${packages.joinToString(",")}")
         }
     }
 
-    /** Drops paused packages once the pause request already in flight has settled. */
-    private fun clearPausedMediaAfterPauseSettles() {
+    /** Stops tracking paused media once the pause request already in flight has settled. */
+    private fun dropPausedMediaAfterPauseSettles() {
         val pauseJob = mediaPauseJob
         if (pauseJob == null) {
-            clearPausedMedia()
+            pausedMediaPackages = emptySet()
             return
         }
         scope.launch {
             pauseJob.join()
-            clearPausedMedia()
-        }
-    }
-
-    private fun clearPausedMedia() {
-        if (settings.pausedMediaPackages.isEmpty()) return
-        settings = settings.copy(pausedMediaPackages = emptySet())
-        scope.launch {
-            settingsRepository.update { it.copy(pausedMediaPackages = emptySet()) }
+            pausedMediaPackages = emptySet()
         }
     }
 
