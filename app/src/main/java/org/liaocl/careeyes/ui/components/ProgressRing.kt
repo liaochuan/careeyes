@@ -24,9 +24,10 @@ fun ProgressRing(
     strokeWidth: Dp = 14.dp,
     color: Color = MaterialTheme.colorScheme.primary,
     trackColor: Color = MaterialTheme.colorScheme.surfaceVariant,
+    ringSize: Dp = 248.dp,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    Box(modifier = modifier.size(248.dp), contentAlignment = Alignment.Center) {
+    Box(modifier = modifier.size(ringSize), contentAlignment = Alignment.Center) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val stroke = strokeWidth.toPx()
             val inset = stroke / 2f

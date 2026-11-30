@@ -68,6 +68,7 @@ object NotificationHelper {
         state: RuntimeState,
         showActions: Boolean = true,
         pausedUntilEpochMs: Long = 0L,
+        eink: Boolean = false,
     ): Notification {
         val builder = NotificationCompat.Builder(context, CHANNEL_MAIN)
             .setSmallIcon(R.drawable.ic_notification_eye)
@@ -95,7 +96,8 @@ object NotificationHelper {
                         .addAction(0, context.getString(R.string.notif_action_pause), serviceAction(context, EyeCareService.ACTION_PAUSE, 11))
                         .addAction(0, context.getString(R.string.notif_action_rest_now), serviceAction(context, EyeCareService.ACTION_START_BREAK, 12))
                 }
-                builder.applyChronometer(state)
+                // Chronometers make the system redraw the shade every second; e-ink shows no clock.
+                if (eink) builder.setShowWhen(false) else builder.applyChronometer(state)
             }
 
             TimerMode.BREAK -> {
@@ -105,24 +107,28 @@ object NotificationHelper {
                 if (showActions) {
                     builder.addAction(0, context.getString(R.string.notif_action_skip), serviceAction(context, EyeCareService.ACTION_SKIP_BREAK, 13))
                 }
-                builder.applyChronometer(state)
+                if (eink) builder.setShowWhen(false) else builder.applyChronometer(state)
             }
 
             TimerMode.PAUSED -> {
                 builder.setContentTitle(context.getString(R.string.notif_paused_title))
                 if (pausedUntilEpochMs > 0L) {
-                    builder
-                        .setContentText(
-                            context.getString(
-                                R.string.notif_paused_until_text,
-                                DateFormat.getTimeInstance(DateFormat.SHORT)
-                                    .format(Date(pausedUntilEpochMs)),
-                            ),
-                        )
-                        .setWhen(pausedUntilEpochMs)
-                        .setShowWhen(true)
-                        .setUsesChronometer(true)
-                        .setChronometerCountDown(true)
+                    builder.setContentText(
+                        context.getString(
+                            R.string.notif_paused_until_text,
+                            DateFormat.getTimeInstance(DateFormat.SHORT)
+                                .format(Date(pausedUntilEpochMs)),
+                        ),
+                    )
+                    if (!eink) {
+                        builder
+                            .setWhen(pausedUntilEpochMs)
+                            .setShowWhen(true)
+                            .setUsesChronometer(true)
+                            .setChronometerCountDown(true)
+                    } else {
+                        builder.setShowWhen(false)
+                    }
                 } else {
                     builder
                         .setContentText(
@@ -185,11 +191,12 @@ object NotificationHelper {
             .build()
     }
 
-    fun buildBreakFallback(context: Context, state: RuntimeState): Notification {
+    fun buildBreakFallback(context: Context, state: RuntimeState, eink: Boolean = false): Notification {
         val open = PendingIntent.getActivity(
             context,
             21,
             Intent(context, BreakActivity::class.java)
+                .putExtra(BreakActivity.EXTRA_EINK_MODE, eink)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )

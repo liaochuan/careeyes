@@ -61,6 +61,8 @@ data class AppSettings(
     val themeId: String = "jade",
     val customSeedArgb: Long? = null,
     val darkMode: String = "system",
+    /** Low-refresh, monochrome UI for e-ink screens; off keeps the existing phone behaviour. */
+    val einkMode: Boolean = false,
     val pausedRemainingMs: Long = 0L,
     val pausedMode: String = "FOCUS",
     /** Wall-clock time when a timed pause resumes; 0 means the pause lasts until resumed by hand. */

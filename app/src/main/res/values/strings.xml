@@ -19,6 +19,7 @@
     <string name="home_status_break">Resting eyes</string>
     <string name="home_status_paused">Paused</string>
     <string name="home_status_idle">Ready</string>
+    <string name="home_remaining_minutes">%1$d min</string>
     <string name="home_start">Start</string>
     <string name="home_pause">Pause</string>
     <string name="home_resume">Resume</string>
@@ -126,6 +127,9 @@
     <string name="settings_granted">Granted</string>
     <string name="settings_not_granted">Not granted</string>
     <string name="settings_section_appearance">Appearance</string>
+    <string name="settings_eink_mode">E-ink mode</string>
+    <string name="settings_eink_mode_desc">Lower refresh rate, no page animations, high-contrast black-and-white UI. Keep off on regular screens.</string>
+    <string name="settings_eink_theme_note">E-ink mode uses a fixed high-contrast monochrome theme.</string>
     <string name="settings_theme">Theme color</string>
     <string name="settings_custom_color">Custom color</string>
     <string name="settings_custom_color_desc">Pick a seed color for the whole app.</string>

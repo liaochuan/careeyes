@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.WindowManager
@@ -63,12 +64,15 @@ import org.liaocl.careeyes.R
 import org.liaocl.careeyes.appContainer
 import org.liaocl.careeyes.engine.TimerMode
 import org.liaocl.careeyes.ui.components.ProgressRing
+import org.liaocl.careeyes.ui.einkRefreshIntervalMs
 import org.liaocl.careeyes.ui.theme.CareEyesTheme
+import org.liaocl.careeyes.ui.theme.LocalEinkMode
 import kotlin.math.ceil
 
 class BreakActivity : ComponentActivity() {
     companion object {
         const val ACTION_DISMISS = "org.liaocl.careeyes.action.DISMISS_BREAK"
+        const val EXTRA_EINK_MODE = "org.liaocl.careeyes.extra.EINK_MODE"
     }
 
     private var visibilityRegistered = false
@@ -82,6 +86,12 @@ class BreakActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val eink = intent.getBooleanExtra(EXTRA_EINK_MODE, false)
+        if (eink) {
+            // The break theme uses a black window background for phones; on e-ink that is a
+            // full-screen black flash before Compose draws. Switch it to white before first draw.
+            window.setBackgroundDrawable(ColorDrawable(android.graphics.Color.WHITE))
+        }
         enableEdgeToEdge()
         NotificationManagerCompat.from(this).cancel(NotificationHelper.ID_BREAK)
         val breakDuration = appContainer.engine.state.value.breakDurationMs
@@ -99,16 +109,23 @@ class BreakActivity : ComponentActivity() {
         val container = appContainer
         setContent {
             val settings by container.settingsRepository.settings.collectAsStateWithLifecycle()
-            CareEyesTheme(settings) {
+            CareEyesTheme(settings.copy(einkMode = eink)) {
+                val eink = LocalEinkMode.current
                 val runtime by container.engine.state.collectAsStateWithLifecycle()
                 var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
                 val lifecycleOwner = LocalLifecycleOwner.current
 
-                LaunchedEffect(runtime.mode, runtime.deadlineElapsedMs, lifecycleOwner) {
+                LaunchedEffect(runtime.mode, runtime.deadlineElapsedMs, lifecycleOwner, eink) {
                     lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                         while (isActive) {
                             now = SystemClock.elapsedRealtime()
-                            delay(1000L)
+                            val interval = if (eink) {
+                                einkRefreshIntervalMs(TimerMode.BREAK, runtime.remainingAt(now))
+                            } else {
+                                1_000L
+                            }
+                            if (interval <= 0L) break
+                            delay(interval)
                         }
                     }
                 }
@@ -201,19 +218,25 @@ private fun BreakContent(
     onSkip: () -> Unit,
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    val eink = LocalEinkMode.current
+    val background = if (eink) {
+        Modifier.background(colorScheme.background)
+    } else {
+        Modifier.background(
+            Brush.verticalGradient(
+                listOf(
+                    colorScheme.primaryContainer,
+                    colorScheme.background,
+                    colorScheme.surface,
+                ),
+            ),
+        )
+    }
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    listOf(
-                        colorScheme.primaryContainer,
-                        colorScheme.background,
-                        colorScheme.surface,
-                    ),
-                ),
-            )
-            .padding(horizontal = 32.dp, vertical = 48.dp),
+            .then(background)
+            .padding(horizontal = 32.dp, vertical = if (eink) 24.dp else 48.dp),
         contentAlignment = Alignment.Center,
     ) {
         Column(
@@ -232,16 +255,17 @@ private fun BreakContent(
                 style = MaterialTheme.typography.bodyMedium,
                 color = colorScheme.onSurfaceVariant,
             )
-            Spacer(Modifier.height(28.dp))
+            Spacer(Modifier.height(if (eink) 12.dp else 28.dp))
             ProgressRing(
                 progress = progress.coerceIn(0f, 1f),
                 strokeWidth = 12.dp,
+                ringSize = if (eink) 180.dp else 248.dp,
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
                         text = seconds.toString(),
-                        fontSize = 72.sp,
-                        fontWeight = FontWeight.Light,
+                        fontSize = if (eink) 56.sp else 72.sp,
+                        fontWeight = if (eink) FontWeight.SemiBold else FontWeight.Light,
                         color = colorScheme.onBackground,
                         textAlign = TextAlign.Center,
                     )
@@ -252,7 +276,7 @@ private fun BreakContent(
                     )
                 }
             }
-            Spacer(Modifier.height(32.dp))
+            Spacer(Modifier.height(if (eink) 20.dp else 32.dp))
             Text(
                 text = stringResource(R.string.break_title),
                 style = MaterialTheme.typography.headlineSmall,
@@ -260,14 +284,16 @@ private fun BreakContent(
                 color = colorScheme.onBackground,
                 textAlign = TextAlign.Center,
             )
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = stringResource(R.string.break_subtitle),
-                style = MaterialTheme.typography.bodyLarge,
-                color = colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(36.dp))
+            if (!eink) {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = stringResource(R.string.break_subtitle),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+            }
+            Spacer(Modifier.height(if (eink) 16.dp else 36.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -307,13 +333,15 @@ private fun BreakContent(
                 Spacer(Modifier.width(6.dp))
                 Text(stringResource(R.string.break_skip))
             }
-            Spacer(Modifier.height(12.dp))
-            Text(
-                text = stringResource(R.string.break_next_auto),
-                style = MaterialTheme.typography.bodySmall,
-                color = colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
+            if (!eink) {
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = stringResource(R.string.break_next_auto),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+            }
         }
     }
 }

@@ -19,6 +19,7 @@
     <string name="home_status_break">休息中</string>
     <string name="home_status_paused">已暂停</string>
     <string name="home_status_idle">已就绪</string>
+    <string name="home_remaining_minutes">%1$d 分钟</string>
     <string name="home_start">开始</string>
     <string name="home_pause">暂停</string>
     <string name="home_resume">继续</string>
@@ -125,6 +126,9 @@
     <string name="settings_granted">已授权</string>
     <string name="settings_not_granted">未授权</string>
     <string name="settings_section_appearance">外观</string>
+    <string name="settings_eink_mode">墨水屏模式</string>
+    <string name="settings_eink_mode_desc">降低刷新频率、关闭翻页动画、使用高对比黑白界面；普通屏幕请保持关闭。</string>
+    <string name="settings_eink_theme_note">墨水屏模式固定使用高对比黑白主题。</string>
     <string name="settings_theme">主题配色</string>
     <string name="settings_custom_color">自定义颜色</string>
     <string name="settings_custom_color_desc">选择一种主色，应用到整个界面。</string>

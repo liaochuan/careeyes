@@ -32,6 +32,33 @@ fun colorSchemeFor(themeId: String, customSeedArgb: Long?, dark: Boolean): Color
     return if (dark) darkScheme(seed) else lightScheme(seed)
 }
 
+/**
+ * Monochrome scheme for e-ink panels: pure black on white, with visible mid-grey roles so
+ * cards, tracks and outlined controls survive 16-level greyscale.
+ */
+fun einkColorScheme(): ColorScheme = lightColorScheme(
+    primary = Color.Black,
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFE6E6E6),
+    onPrimaryContainer = Color.Black,
+    secondary = Color(0xFF333333),
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFD0D0D0),
+    onSecondaryContainer = Color.Black,
+    tertiary = Color(0xFF333333),
+    onTertiary = Color.White,
+    background = Color.White,
+    onBackground = Color.Black,
+    surface = Color.White,
+    onSurface = Color.Black,
+    surfaceVariant = Color(0xFFE0E0E0),
+    onSurfaceVariant = Color(0xFF303030),
+    outline = Color(0xFF606060),
+    outlineVariant = Color(0xFFB0B0B0),
+    error = Color.Black,
+    onError = Color.White,
+)
+
 private fun lightScheme(seed: Color): ColorScheme {
     val primary = seed.adjustValue(if (seed.luminance() > 0.45f) 0.82f else 1f)
     val primaryContainer = seed.mix(Color.White, 0.82f)

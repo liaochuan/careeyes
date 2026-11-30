@@ -53,6 +53,7 @@ import org.liaocl.careeyes.engine.TimerMode
 import org.liaocl.careeyes.ui.components.AppCard
 import org.liaocl.careeyes.ui.components.ProgressRing
 import org.liaocl.careeyes.ui.components.StatCard
+import org.liaocl.careeyes.ui.theme.LocalEinkMode
 import org.liaocl.careeyes.util.CarePermission
 import org.liaocl.careeyes.util.TimeUtils
 import org.liaocl.careeyes.util.durationText
@@ -79,6 +80,7 @@ fun HomeScreen(
     onDismissPermissions: () -> Unit,
 ) {
     val context = LocalContext.current
+    val eink = LocalEinkMode.current
 
     val remaining = when (runtime.mode) {
         TimerMode.FOCUS, TimerMode.BREAK -> runtime.remainingAt(now)
@@ -143,11 +145,22 @@ fun HomeScreen(
                         )
                     }
                     Spacer(Modifier.height(18.dp))
-                    ProgressRing(progress = progress) {
+                    ProgressRing(
+                        progress = progress,
+                        ringSize = if (eink) 220.dp else 248.dp,
+                    ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            val einkMinutes = eink && remaining > 60_000L
                             Text(
-                                text = TimeUtils.formatMmSs(remaining),
-                                fontSize = 44.sp,
+                                text = if (einkMinutes) {
+                                    stringResource(
+                                        R.string.home_remaining_minutes,
+                                        einkRemainingMinutes(remaining),
+                                    )
+                                } else {
+                                    TimeUtils.formatMmSs(remaining)
+                                },
+                                fontSize = if (einkMinutes) 36.sp else 44.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onBackground,
                                 textAlign = TextAlign.Center,

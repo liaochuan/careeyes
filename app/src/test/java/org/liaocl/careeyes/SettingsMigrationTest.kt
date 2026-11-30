@@ -3,6 +3,8 @@ package org.liaocl.careeyes
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.liaocl.careeyes.data.AppSettings
+import org.liaocl.careeyes.data.careEyesJson
 import org.liaocl.careeyes.data.isLegacySettings
 
 class SettingsMigrationTest {
@@ -26,5 +28,14 @@ class SettingsMigrationTest {
     @Test
     fun malformedSettingsAreNotLegacy() {
         assertFalse(isLegacySettings("not a json object"))
+    }
+
+    @Test
+    fun storedSettingsWithoutEinkModeDefaultToOff() {
+        val decoded = careEyesJson.decodeFromString(
+            AppSettings.serializer(),
+            """{"running":true,"onboardingCompleted":true}""",
+        )
+        assertFalse(decoded.einkMode)
     }
 }

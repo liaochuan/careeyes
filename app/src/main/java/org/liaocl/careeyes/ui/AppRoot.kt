@@ -30,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -44,6 +45,7 @@ import org.liaocl.careeyes.data.AppSettings
 import org.liaocl.careeyes.data.Preset
 import org.liaocl.careeyes.R
 import org.liaocl.careeyes.service.EyeCareService
+import org.liaocl.careeyes.ui.theme.LocalEinkMode
 import org.liaocl.careeyes.util.MediaPauseJournal
 import org.liaocl.careeyes.util.PermissionUtils
 import org.liaocl.careeyes.util.pruneDismissed
@@ -87,6 +89,7 @@ fun AppRoot(
     permissionRefreshKey: Int = 0,
 ) {
     val context = LocalContext.current
+    val logExportTitle = stringResource(R.string.log_export_title)
     val scope = rememberCoroutineScope()
     val settings by container.settingsRepository.settings.collectAsStateWithLifecycle()
     val stats by container.statsRepository.stats.collectAsStateWithLifecycle()
@@ -106,13 +109,28 @@ fun AppRoot(
         permissionSnapshot = PermissionUtils.snapshot(context)
     }
 
+    val eink = LocalEinkMode.current
     var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     val lifecycleOwner = LocalLifecycleOwner.current
-    LaunchedEffect(lifecycleOwner) {
+    LaunchedEffect(lifecycleOwner, eink) {
+        // Phones keep the original one-second clock. E-ink mode uses the slower loop below.
+        if (eink) return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (isActive) {
                 now = SystemClock.elapsedRealtime()
                 delay(1000L)
+            }
+        }
+    }
+    LaunchedEffect(lifecycleOwner, eink, page, runtime.mode, runtime.deadlineElapsedMs) {
+        if (!eink || page != AppPage.HOME) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (isActive) {
+                now = SystemClock.elapsedRealtime()
+                val interval = einkRefreshIntervalMs(runtime.mode, runtime.remainingAt(now))
+                // Paused and idle screens have nothing that changes on its own; draw once.
+                if (interval <= 0L) break
+                delay(interval)
             }
         }
     }
@@ -185,10 +203,10 @@ fun AppRoot(
             val share = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
                 putExtra(Intent.EXTRA_STREAM, uri)
-                putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.log_export_title))
+                putExtra(Intent.EXTRA_SUBJECT, logExportTitle)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            val chooser = Intent.createChooser(share, context.getString(R.string.log_export_title))
+            val chooser = Intent.createChooser(share, logExportTitle)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             runCatching { context.startActivity(chooser) }
                 .onFailure { Toast.makeText(context, R.string.log_export_failed, Toast.LENGTH_SHORT).show() }
@@ -246,13 +264,7 @@ fun AppRoot(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
     ) {
-        AnimatedContent(
-            targetState = page,
-            modifier = Modifier.fillMaxSize(),
-            transitionSpec = { pageTransition(targetState.depth > initialState.depth) },
-            contentAlignment = Alignment.TopStart,
-            label = "app-page",
-        ) { current ->
+        val pageContent: @Composable (AppPage) -> Unit = { current ->
             when (current) {
                 AppPage.ONBOARDING -> OnboardingScreen(
                     snapshot = permissionSnapshot,
@@ -310,6 +322,19 @@ fun AppRoot(
                     onBack = { pageName = AppPage.SETTINGS.name },
                     onUpdateSettings = updateSettings,
                 )
+            }
+        }
+        if (eink) {
+            pageContent(page)
+        } else {
+            AnimatedContent(
+                targetState = page,
+                modifier = Modifier.fillMaxSize(),
+                transitionSpec = { pageTransition(targetState.depth > initialState.depth) },
+                contentAlignment = Alignment.TopStart,
+                label = "app-page",
+            ) { current ->
+                pageContent(current)
             }
         }
     }

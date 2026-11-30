@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
@@ -57,8 +58,6 @@ class EyeCareService : Service() {
         const val EXTRA_SKIP_BREAK = "org.liaocl.careeyes.extra.SKIP_BREAK"
 
         private const val PAUSE_STOP_DELAY_MS = 15 * 60 * 1000L
-        private const val PROGRESS_UPDATE_INTERVAL_MS = 30_000L
-        private const val BREAK_FALLBACK_DELAY_MS = 1_500L
         private const val MINUTE_MS = 60_000L
         private val MEDIA_RESUME_DELAYS_MS = longArrayOf(0L, 400L, 1_200L, 2_500L)
         private const val TAG = "CareEyes"
@@ -145,7 +144,12 @@ class EyeCareService : Service() {
         NotificationHelper.ensureChannels(this)
         startForeground(
             NotificationHelper.ID_MAIN,
-            NotificationHelper.buildMain(this, engine.snapshot(), settings.showNotificationActions),
+            NotificationHelper.buildMain(
+                this,
+                engine.snapshot(),
+                settings.showNotificationActions,
+                eink = settings.einkMode,
+            ),
         )
         isForeground = true
         registerScreenReceiver()
@@ -595,6 +599,7 @@ class EyeCareService : Service() {
             state,
             settings.showNotificationActions,
             settings.pausedUntilEpochMs,
+            eink = settings.einkMode,
         )
         if (isForeground) {
             notifySafely(NotificationHelper.ID_MAIN, notification)
@@ -625,7 +630,7 @@ class EyeCareService : Service() {
                     )
                     lastPercent = percent
                 }
-                delay(PROGRESS_UPDATE_INTERVAL_MS)
+                delay(progressUpdateIntervalMs(settings.einkMode))
             }
         }
     }
@@ -789,7 +794,14 @@ class EyeCareService : Service() {
 
     private fun launchBreakActivity() {
         if (engine.state.value.mode != TimerMode.BREAK) return
-        val canAttempt = AppVisibility.isVisible || Settings.canDrawOverlays(this)
+        // Android 8.x still allows a foreground service to start an activity. On phones this
+        // path stays behind the overlay check; e-ink users opt in through the switch.
+        val canAttempt = canAttemptBreakLaunch(
+            eink = settings.einkMode,
+            sdkInt = Build.VERSION.SDK_INT,
+            appVisible = AppVisibility.isVisible,
+            overlayGranted = Settings.canDrawOverlays(this),
+        )
         if (!canAttempt) {
             Log.i(TAG, "break: no overlay permission and app not visible, posting notification")
             postBreakFallbackNotification()
@@ -805,7 +817,7 @@ class EyeCareService : Service() {
         // pending check so repeated ENSURE actions cannot pile up coroutines.
         breakFallbackJob?.cancel()
         breakFallbackJob = scope.launch {
-            delay(BREAK_FALLBACK_DELAY_MS)
+            delay(breakFallbackDelayMs(settings.einkMode))
             if (engine.state.value.mode == TimerMode.BREAK && !AppVisibility.isBreakVisible) {
                 Log.w(TAG, "break: screen never became visible, posting notification")
                 postBreakFallbackNotification()
@@ -815,6 +827,7 @@ class EyeCareService : Service() {
 
     private fun startBreakActivity(): Boolean {
         val intent = Intent(this, BreakActivity::class.java)
+            .putExtra(BreakActivity.EXTRA_EINK_MODE, settings.einkMode)
             .addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_ACTIVITY_CLEAR_TOP or
@@ -826,7 +839,7 @@ class EyeCareService : Service() {
     private fun postBreakFallbackNotification() {
         notifySafely(
             NotificationHelper.ID_BREAK,
-            NotificationHelper.buildBreakFallback(this, engine.snapshot()),
+            NotificationHelper.buildBreakFallback(this, engine.snapshot(), settings.einkMode),
         )
     }
 

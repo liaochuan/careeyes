@@ -1,5 +1,6 @@
 package org.liaocl.careeyes.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -50,6 +51,7 @@ import org.liaocl.careeyes.data.Preset
 import org.liaocl.careeyes.data.PresetValidationError
 import org.liaocl.careeyes.data.validationError
 import org.liaocl.careeyes.ui.components.ScreenScaffold
+import org.liaocl.careeyes.ui.theme.LocalEinkMode
 import org.liaocl.careeyes.util.durationText
 import java.util.UUID
 
@@ -175,6 +177,11 @@ private fun PresetCard(
             },
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        border = if (LocalEinkMode.current) {
+            BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        } else {
+            null
+        },
     ) {
         Row(
             modifier = Modifier

@@ -250,87 +250,104 @@ fun SettingsScreen(
             item { SectionHeader(stringResource(R.string.settings_section_appearance)) }
             item {
                 AppCard {
-                    Text(
-                        text = stringResource(R.string.settings_theme),
-                        style = MaterialTheme.typography.bodyLarge,
+                    SwitchRow(
+                        title = stringResource(R.string.settings_eink_mode),
+                        description = stringResource(R.string.settings_eink_mode_desc),
+                        checked = settings.einkMode,
+                        onCheckedChange = { checked ->
+                            onUpdateSettings { it.copy(einkMode = checked) }
+                        },
                     )
-                    Spacer(Modifier.height(10.dp))
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        items(BUILT_IN_PALETTES, key = { it.id }) { palette ->
-                            PaletteItem(
-                                label = paletteLabel(palette.id),
-                                color = palette.seed,
-                                selected = settings.themeId == palette.id,
-                                onClick = {
-                                    onUpdateSettings { it.copy(themeId = palette.id) }
-                                },
-                            )
-                        }
-                        item {
-                            PaletteItem(
-                                label = stringResource(R.string.theme_custom),
-                                color = customColor,
-                                selected = settings.themeId == "custom",
-                                onClick = { showColorPicker = true },
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(MaterialTheme.shapes.medium)
-                            .clickable { showColorPicker = true }
-                            .padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(24.dp)
-                                .clip(CircleShape)
-                                .background(customColor),
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.settings_custom_color),
-                                style = MaterialTheme.typography.bodyLarge,
-                            )
-                            Text(
-                                text = stringResource(R.string.settings_custom_color_desc),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
+                    Spacer(Modifier.height(6.dp))
+                    if (settings.einkMode) {
                         Text(
-                            text = stringResource(R.string.action_edit),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
+                            text = stringResource(R.string.settings_eink_theme_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                    }
+                    } else {
+                        Text(
+                            text = stringResource(R.string.settings_theme),
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            items(BUILT_IN_PALETTES, key = { it.id }) { palette ->
+                                PaletteItem(
+                                    label = paletteLabel(palette.id),
+                                    color = palette.seed,
+                                    selected = settings.themeId == palette.id,
+                                    onClick = {
+                                        onUpdateSettings { it.copy(themeId = palette.id) }
+                                    },
+                                )
+                            }
+                            item {
+                                PaletteItem(
+                                    label = stringResource(R.string.theme_custom),
+                                    color = customColor,
+                                    selected = settings.themeId == "custom",
+                                    onClick = { showColorPicker = true },
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(MaterialTheme.shapes.medium)
+                                .clickable { showColorPicker = true }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .background(customColor),
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.settings_custom_color),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                )
+                                Text(
+                                    text = stringResource(R.string.settings_custom_color_desc),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Text(
+                                text = stringResource(R.string.action_edit),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
 
-                    Spacer(Modifier.height(14.dp))
-                    Text(
-                        text = stringResource(R.string.settings_dark_mode),
-                        style = MaterialTheme.typography.bodyLarge,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        DarkModeChip(
-                            label = stringResource(R.string.settings_dark_system),
-                            selected = settings.darkMode == "system",
-                            onClick = { onUpdateSettings { it.copy(darkMode = "system") } },
+                        Spacer(Modifier.height(14.dp))
+                        Text(
+                            text = stringResource(R.string.settings_dark_mode),
+                            style = MaterialTheme.typography.bodyLarge,
                         )
-                        DarkModeChip(
-                            label = stringResource(R.string.settings_dark_light),
-                            selected = settings.darkMode == "light",
-                            onClick = { onUpdateSettings { it.copy(darkMode = "light") } },
-                        )
-                        DarkModeChip(
-                            label = stringResource(R.string.settings_dark_dark),
-                            selected = settings.darkMode == "dark",
-                            onClick = { onUpdateSettings { it.copy(darkMode = "dark") } },
-                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            DarkModeChip(
+                                label = stringResource(R.string.settings_dark_system),
+                                selected = settings.darkMode == "system",
+                                onClick = { onUpdateSettings { it.copy(darkMode = "system") } },
+                            )
+                            DarkModeChip(
+                                label = stringResource(R.string.settings_dark_light),
+                                selected = settings.darkMode == "light",
+                                onClick = { onUpdateSettings { it.copy(darkMode = "light") } },
+                            )
+                            DarkModeChip(
+                                label = stringResource(R.string.settings_dark_dark),
+                                selected = settings.darkMode == "dark",
+                                onClick = { onUpdateSettings { it.copy(darkMode = "dark") } },
+                            )
+                        }
                     }
                 }
             }

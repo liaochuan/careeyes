@@ -42,7 +42,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val settings by appContainer.settingsRepository.settings.collectAsStateWithLifecycle()
             val systemDark = isSystemInDarkTheme()
-            val dark = when (settings.darkMode) {
+            val dark = !settings.einkMode && when (settings.darkMode) {
                 "light" -> false
                 "dark" -> true
                 else -> systemDark
