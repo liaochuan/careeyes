@@ -107,6 +107,12 @@ class EyeCareService : Service() {
     private var breakGeneration: Int = 0
     private var breakFallbackJob: Job? = null
 
+    /**
+     * Generation whose break screen must wait for the pre-break pause, or -1 when no launch is
+     * waiting. The generation keeps an older pause job from clearing a newer break's gate.
+     */
+    private var breakLaunchPendingGeneration: Int = -1
+
     private var focusSegmentStart: Long? = null
     private var frozenForScreenOff: FrozenTimer? = null
     private var screenOffAt: Long = 0L
@@ -357,31 +363,66 @@ class EyeCareService : Service() {
         pausedMediaPackages = emptySet()
         persistRunning()
         afterStateChange()
-        if (settings.pauseVideoDuringBreak) {
-            val pausePackages = settings.pauseAppPackages
-            val debugLog = settings.mediaPauseDebugLog
-            mediaLog(
-                "breakStart durationMs=${engine.state.value.breakDurationMs} " +
-                    "whitelist=${pausePackages.size} debug=$debugLog",
-            )
-            mediaPauseJob = scope.launch {
-                val paused = withContext(Dispatchers.IO) {
-                    runCatching {
-                        MediaPauseController.pausePlaying(
-                            applicationContext,
-                            pausePackages,
-                            debugLog,
-                            isBreakActive = { engine.state.value.mode == TimerMode.BREAK },
-                        )
-                    }.getOrDefault(emptySet())
-                }
-                mediaLog("breakStart paused=${paused.joinToString(",")}")
-                if (paused.isNotEmpty()) pausedMediaPackages = pausedMediaPackages + paused
-            }
-        } else {
+        if (!settings.pauseVideoDuringBreak) {
             mediaLog("breakStart pause disabled")
+            launchBreakActivity()
+            return
         }
-        launchBreakActivity()
+        val pausePackages = settings.pauseAppPackages
+        val debugLog = settings.mediaPauseDebugLog
+        mediaLog(
+            "breakStart durationMs=${engine.state.value.breakDurationMs} " +
+                "whitelist=${pausePackages.size} debug=$debugLog",
+        )
+        val generation = breakGeneration
+        breakLaunchPendingGeneration = generation
+        mediaPauseJob = scope.launch {
+            // Snapshot the foreground app before the break screen takes it over; otherwise the
+            // pause decision sees CareEyes itself and never touches the video app.
+            val foregroundInfo = withContext(Dispatchers.IO) {
+                runCatching { ForegroundApp.info(applicationContext) }.getOrNull()
+            }
+            val foreground = foregroundInfo?.packageName
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching {
+                    MediaPauseController.pauseBeforeBreak(
+                        applicationContext,
+                        pausePackages,
+                        foreground,
+                        debugLog,
+                        isBreakActive = { engine.state.value.mode == TimerMode.BREAK },
+                    )
+                }.getOrDefault(PauseOutcome())
+            }
+            mediaLog(
+                "breakStart foreground=$foreground " +
+                    "ageMs=${foregroundInfo?.lastResumedAgeMs} " +
+                    "resumedEvents=${foregroundInfo?.resumedEventCount} " +
+                    "recent=${foregroundInfo?.recentPackages} " +
+                    "queryOk=${foregroundInfo?.queryOk} " +
+                    "paused=${outcome.pausedPackages.joinToString(",")} " +
+                    "resumable=${outcome.resumablePackages.joinToString(",")}",
+            )
+            if (outcome.resumablePackages.isNotEmpty()) {
+                pausedMediaPackages = pausedMediaPackages + outcome.resumablePackages
+            }
+            // Show the break screen only after the video had its chance to stop; video apps such
+            // as Bilibili otherwise keep playing in a floating window behind the break screen.
+            if (breakLaunchPendingGeneration == generation) {
+                breakLaunchPendingGeneration = -1
+            }
+            launchBreakActivity()
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    MediaPauseController.reassertPaused(
+                        applicationContext,
+                        outcome.pausedPackages,
+                        debugLog,
+                        isBreakActive = { engine.state.value.mode == TimerMode.BREAK },
+                    )
+                }
+            }
+        }
     }
 
     private fun finishBreak(completed: Boolean) {
@@ -792,8 +833,11 @@ class EyeCareService : Service() {
         deadlineJob = null
     }
 
+    private fun isBreakLaunchPending(): Boolean =
+        breakLaunchPendingGeneration == breakGeneration
+
     private fun launchBreakActivity() {
-        if (engine.state.value.mode != TimerMode.BREAK) return
+        if (!canLaunchBreak(engine.state.value.mode, isBreakLaunchPending())) return
         // Android 8.x still allows a foreground service to start an activity. On phones this
         // path stays behind the overlay check; e-ink users opt in through the switch.
         val canAttempt = canAttemptBreakLaunch(
@@ -853,6 +897,7 @@ class EyeCareService : Service() {
     }
 
     private fun dismissBreakActivity() {
+        breakLaunchPendingGeneration = -1
         runCatching {
             sendBroadcast(
                 Intent(BreakActivity.ACTION_DISMISS)

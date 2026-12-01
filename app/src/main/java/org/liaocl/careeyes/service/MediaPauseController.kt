@@ -14,12 +14,14 @@ import org.liaocl.careeyes.BuildConfig
 import org.liaocl.careeyes.util.MediaPauseJournal
 import org.liaocl.careeyes.util.PermissionUtils
 
+/** Sessions the pre-break pass touched, split by whether they can be resumed afterwards. */
+internal data class PauseOutcome(
+    val pausedPackages: Set<String> = emptySet(),
+    val resumablePackages: Set<String> = emptySet(),
+)
+
 object MediaPauseController {
     private const val TAG = "CareEyes"
-
-    /** Extra pause requests after the first one, while the session still reports playback. */
-    private const val PAUSE_ATTEMPTS = 3
-    private const val PAUSE_RETRY_DELAY_MS = 400L
 
     /** One extra session lookup for apps whose session shows up a moment after the break starts. */
     private const val SESSION_RETRY_DELAY_MS = 250L
@@ -29,6 +31,13 @@ object MediaPauseController {
 
     /** Wait for the break screen to take the foreground before re-asserting the pause. */
     private val PAUSE_SETTLE_DELAYS_MS = longArrayOf(1200L, 3500L)
+
+    /**
+     * The whole pre-break wait is capped so a session that never stops cannot delay the break
+     * screen; the settle pass below covers apps that restart playback once it is visible.
+     */
+    private const val PRE_BREAK_PAUSE_BUDGET_MS = 1_500L
+    private const val PRE_BREAK_POLL_INTERVAL_MS = 250L
 
     private const val TITLE_LIMIT = 40
 
@@ -72,32 +81,42 @@ object MediaPauseController {
         runCatching { context.getSystemService(AudioManager::class.java)?.isMusicActive == true }
             .getOrDefault(false)
 
-    /**
-     * Pauses the media session of the app currently on screen, but only for the packages the
-     * user allowed on the "apps to pause" page.
-     *
-     * Only the foreground app is touched so background music is not interrupted. Requires
-     * notification access to list sessions and usage access to know the foreground app;
-     * without either, nothing is paused. [debugLog] turns on diagnostics for the pause
-     * decisions; when it is off this method writes no log output.
-     *
-     * A pause request returning normally only means the command was delivered, so sessions that
-     * still report playback are asked again a moment later; some apps restart playback once the
-     * break screen takes the foreground. Returns the packages whose sessions accepted pause
-     * while actually playing, so they can be resumed when the break ends.
-     */
-    fun pausePlaying(
-        context: Context,
-        pausePackages: Set<String>,
-        debugLog: Boolean,
-        isBreakActive: () -> Boolean = { true },
-    ): Set<String> {
-        val log: (String) -> Unit = { message ->
+    private fun sessionState(controller: MediaController): Int? =
+        runCatching { controller.playbackState?.state }.getOrNull()
+
+    private fun logger(context: Context, debugLog: Boolean, prefix: String): (String) -> Unit =
+        { message ->
             if (debugLog) {
-                Log.i(TAG, "mediaPause: $message")
-                MediaPauseJournal.append(context, message)
+                Log.i(TAG, "$prefix: $message")
+                MediaPauseJournal.append(context, "$prefix: $message")
             }
         }
+
+    /**
+     * Pauses the media session of the app that was on screen when the break started, but only
+     * for the packages the user allowed on the "apps to pause" page.
+     *
+     * [foregroundPackage] is the caller's snapshot taken before the break screen can take the
+     * foreground; querying it here would see CareEyes itself and never touch the video app.
+     * [isBreakActive] lets the wait stop as soon as the break is skipped.
+     *
+     * A pause request returning normally only means the command was delivered, so the wait
+     * below keeps asking while a session still reports playback, up to
+     * [PRE_BREAK_PAUSE_BUDGET_MS]. The break screen is only shown after this returns. Returns
+     * the packages whose sessions accepted pause while actually playing, so they can be resumed
+     * when the break ends, plus every package that accepted a pause for the settle pass.
+     *
+     * Requires notification access to list sessions; without it nothing is paused. [debugLog]
+     * turns on diagnostics; when it is off this method writes no log output.
+     */
+    internal fun pauseBeforeBreak(
+        context: Context,
+        pausePackages: Set<String>,
+        foregroundPackage: String?,
+        debugLog: Boolean,
+        isBreakActive: () -> Boolean = { true },
+    ): PauseOutcome {
+        val log = logger(context, debugLog, "mediaPause")
         val listenerEnabled = NotificationManagerCompat.getEnabledListenerPackages(context)
             .contains(context.packageName)
         if (debugLog) {
@@ -112,27 +131,20 @@ object MediaPauseController {
         }
         if (pausePackages.isEmpty()) {
             log("no apps enabled")
-            return emptySet()
+            return PauseOutcome()
         }
         if (!listenerEnabled) {
             log("notification access missing")
-            return emptySet()
+            return PauseOutcome()
         }
-        val foreground = ForegroundApp.info(context)
-        log(
-            "foreground=${foreground.packageName} ageMs=${foreground.lastResumedAgeMs} " +
-                "resumedEvents=${foreground.resumedEventCount} recent=${foreground.recentPackages} " +
-                "queryOk=${foreground.queryOk}",
-        )
-        val foregroundPackage = foreground.packageName
         if (foregroundPackage == null) {
             log("foreground unknown")
-            return emptySet()
+            return PauseOutcome()
         }
         val manager = context.getSystemService(MediaSessionManager::class.java)
         if (manager == null) {
             log("no session manager")
-            return emptySet()
+            return PauseOutcome()
         }
         val listener = ComponentName(context, MediaPauseService::class.java)
         var lookupMs = 0L
@@ -154,7 +166,7 @@ object MediaPauseController {
             return result
         }
 
-        var sessions = activeSessions() ?: return emptySet()
+        var sessions = activeSessions() ?: return PauseOutcome()
         if (debugLog) log("sessions=${sessions.size} lookupMs=$lookupMs ${describeSessions(sessions)}")
         var targets = sessions.filter {
             shouldPauseSession(it.packageName, foregroundPackage, pausePackages)
@@ -162,7 +174,7 @@ object MediaPauseController {
         if (targets.isEmpty()) {
             log("no session for $foregroundPackage, sessions=${describeSessions(sessions)}")
             SystemClock.sleep(SESSION_RETRY_DELAY_MS)
-            sessions = activeSessions() ?: return emptySet()
+            sessions = activeSessions() ?: return PauseOutcome()
             if (debugLog) log("retry sessions=${sessions.size} lookupMs=$lookupMs ${describeSessions(sessions)}")
             targets = sessions.filter {
                 shouldPauseSession(it.packageName, foregroundPackage, pausePackages)
@@ -170,82 +182,133 @@ object MediaPauseController {
             if (targets.isNotEmpty()) log("session appeared for $foregroundPackage")
         }
 
+        val paused = mutableSetOf<String>()
         val resumable = mutableSetOf<String>()
-        val pausedPackages = mutableSetOf<String>()
-        var pausedCount = 0
-        targets.forEach { controller: MediaController ->
-            val initial = runCatching { controller.playbackState?.state }.getOrNull()
-            if (!shouldPauseState(initial)) {
-                log("skip ${describe(controller)}")
-                return@forEach
-            }
-            var state = initial
-            var accepted = false
-            val startedAt = SystemClock.elapsedRealtime()
-            for (attempt in 1..PAUSE_ATTEMPTS) {
-                accepted = runCatching { controller.transportControls.pause() }.isSuccess || accepted
-                log(
-                    "pause ${controller.packageName} attempt=$attempt state=${stateName(state)}($state) " +
-                        "ok=$accepted elapsedMs=${SystemClock.elapsedRealtime() - startedAt}",
-                )
-                if (!shouldRetryPause(state) || attempt == PAUSE_ATTEMPTS) break
-                SystemClock.sleep(PAUSE_RETRY_DELAY_MS)
-                state = runCatching { controller.playbackState?.state }.getOrNull()
-            }
-            if (shouldRetryPause(state)) {
-                log("pause ${controller.packageName} still playing: state=${stateName(state)}($state)")
-            }
-            if (debugLog) {
-                log(
-                    "verify ${controller.packageName} state=${stateName(state)}($state) " +
-                        "musicActive=${musicActive(context)}",
-                )
-            }
+        val candidates = targets.filter { shouldPauseState(sessionState(it)) }
+        if (candidates.isEmpty()) {
+            log("nothing to pause for $foregroundPackage")
+            return PauseOutcome()
+        }
+        candidates.forEach { controller: MediaController ->
+            val initial = sessionState(controller)
+            val accepted = runCatching { controller.transportControls.pause() }.isSuccess
+            log(
+                "pause ${controller.packageName} attempt=1 state=${stateName(initial)}($initial) " +
+                    "ok=$accepted",
+            )
             if (accepted) {
-                pausedCount += 1
-                pausedPackages += controller.packageName
+                paused += controller.packageName
                 if (shouldRecordPausedState(initial)) resumable += controller.packageName
             }
         }
-        log(
-            "foreground=$foregroundPackage sessions=${sessions.size} " +
-                "paused=$pausedCount resumable=${resumable.joinToString(",")}",
-        )
-        if (debugLog) log("result sessions=${describeSessions(sessions)}")
 
-        // Video apps such as Douyin (and sometimes Bilibili) start playing again as soon as the
-        // break screen takes the foreground, so pause again when that screen is already up.
-        if (pausedPackages.isNotEmpty()) {
-            var sleptMs = 0L
-            for (targetMs in PAUSE_SETTLE_DELAYS_MS) {
-                SystemClock.sleep(targetMs - sleptMs)
-                sleptMs = targetMs
-                if (!isBreakActive()) {
-                    log("settle(${targetMs}ms) aborted: break ended")
-                    break
-                }
-                val settled = activeSessions()
-                if (settled == null) {
-                    log("settle(${targetMs}ms) aborted: session lookup failed")
-                    break
-                }
-                if (debugLog) log("settle(${targetMs}ms) sessions=${settled.size} ${describeSessions(settled)}")
-                var touched = false
-                settled.forEach { controller: MediaController ->
-                    if (controller.packageName !in pausedPackages) return@forEach
-                    touched = true
-                    val before = runCatching { controller.playbackState?.state }.getOrNull()
+        // Give the command a moment to land, then keep asking while a session still reports
+        // playback. The budget bounds how long the break screen is held back.
+        val deadline = SystemClock.elapsedRealtime() + PRE_BREAK_PAUSE_BUDGET_MS
+        SystemClock.sleep(PRE_BREAK_POLL_INTERVAL_MS)
+        var round = 1
+        while (true) {
+            if (!isBreakActive()) {
+                log("preBreak wait aborted: break ended")
+                break
+            }
+            val remaining = deadline - SystemClock.elapsedRealtime()
+            if (remaining <= 0L) {
+                log("preBreak wait timed out")
+                break
+            }
+            val states = candidates.map { sessionState(it) }
+            if (!shouldWaitForPause(states)) break
+            SystemClock.sleep(pausePollSleepMs(remaining, PRE_BREAK_POLL_INTERVAL_MS))
+            round += 1
+            candidates.forEach { controller: MediaController ->
+                val state = sessionState(controller)
+                if (shouldRetryPause(state)) {
                     val accepted = runCatching { controller.transportControls.pause() }.isSuccess
                     log(
-                        "settle(${targetMs}ms) ${controller.packageName} " +
-                            "before=${stateName(before)}($before) ok=$accepted",
+                        "pause ${controller.packageName} attempt=$round " +
+                            "state=${stateName(state)}($state) ok=$accepted",
                     )
+                    if (accepted) {
+                        paused += controller.packageName
+                        if (shouldRecordPausedState(state)) resumable += controller.packageName
+                    }
                 }
-                if (debugLog) log("settle(${targetMs}ms) musicActive=${musicActive(context)}")
-                if (!touched) break
             }
         }
-        return resumable
+        log(
+            "preBreak foreground=$foregroundPackage sessions=${sessions.size} " +
+                "paused=${paused.joinToString(",")} resumable=${resumable.joinToString(",")}",
+        )
+        return PauseOutcome(paused, resumable)
+    }
+
+    /**
+     * Re-asserts the pause for [packages] once the break screen is visible. Video apps such as
+     * Douyin (and sometimes Bilibili) start playing again in a floating window as soon as that
+     * screen takes the foreground, so the command is repeated while the break is still running.
+     */
+    internal fun reassertPaused(
+        context: Context,
+        packages: Set<String>,
+        debugLog: Boolean,
+        isBreakActive: () -> Boolean,
+    ) {
+        if (packages.isEmpty()) return
+        val log = logger(context, debugLog, "mediaPause")
+        val listenerEnabled = NotificationManagerCompat.getEnabledListenerPackages(context)
+            .contains(context.packageName)
+        if (!listenerEnabled) {
+            log("settle skipped: notification access missing")
+            return
+        }
+        val manager = context.getSystemService(MediaSessionManager::class.java)
+        if (manager == null) {
+            log("settle skipped: no session manager")
+            return
+        }
+        val listener = ComponentName(context, MediaPauseService::class.java)
+        fun activeSessions(): List<MediaController>? = try {
+            manager.getActiveSessions(listener)
+        } catch (error: Exception) {
+            if (debugLog) {
+                Log.w(TAG, "mediaPause: unable to list media sessions", error)
+                MediaPauseJournal.append(
+                    context,
+                    "unable to list media sessions: ${error.javaClass.simpleName}: ${error.message}",
+                )
+            }
+            null
+        }
+
+        var sleptMs = 0L
+        for (targetMs in PAUSE_SETTLE_DELAYS_MS) {
+            SystemClock.sleep(targetMs - sleptMs)
+            sleptMs = targetMs
+            if (!isBreakActive()) {
+                log("settle(${targetMs}ms) aborted: break ended")
+                break
+            }
+            val settled = activeSessions()
+            if (settled == null) {
+                log("settle(${targetMs}ms) aborted: session lookup failed")
+                break
+            }
+            if (debugLog) log("settle(${targetMs}ms) sessions=${settled.size} ${describeSessions(settled)}")
+            var touched = false
+            settled.forEach { controller: MediaController ->
+                if (controller.packageName !in packages) return@forEach
+                touched = true
+                val before = sessionState(controller)
+                val accepted = runCatching { controller.transportControls.pause() }.isSuccess
+                log(
+                    "settle(${targetMs}ms) ${controller.packageName} " +
+                        "before=${stateName(before)}($before) ok=$accepted",
+                )
+            }
+            if (debugLog) log("settle(${targetMs}ms) musicActive=${musicActive(context)}")
+            if (!touched) break
+        }
     }
 
     /**
@@ -258,7 +321,7 @@ object MediaPauseController {
         val log: (String) -> Unit = { message ->
             if (debugLog) {
                 Log.i(TAG, "mediaResume: $message")
-                MediaPauseJournal.append(context, message)
+                MediaPauseJournal.append(context, "mediaResume: $message")
             }
         }
         if (packages.isEmpty()) return emptySet()
@@ -305,7 +368,7 @@ object MediaPauseController {
         fun resumeAttempt(candidates: List<MediaController>, pending: Set<String>, retry: Boolean) {
             candidates.forEach { controller: MediaController ->
                 if (controller.packageName !in pending) return@forEach
-                val state = runCatching { controller.playbackState?.state }.getOrNull()
+                val state = sessionState(controller)
                 val suffix = if (retry) " (retry)" else ""
                 if (!shouldResumeState(state)) {
                     log("keep ${describe(controller)}$suffix")

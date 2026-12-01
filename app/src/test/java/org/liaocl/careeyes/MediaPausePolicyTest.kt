@@ -1,15 +1,18 @@
 package org.liaocl.careeyes
 
 import android.media.session.PlaybackState
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.liaocl.careeyes.data.DEFAULT_PAUSE_APP_PACKAGES
+import org.liaocl.careeyes.service.pausePollSleepMs
 import org.liaocl.careeyes.service.shouldPauseSession
 import org.liaocl.careeyes.service.shouldPauseState
 import org.liaocl.careeyes.service.shouldRecordPausedState
 import org.liaocl.careeyes.service.shouldResumeState
 import org.liaocl.careeyes.service.shouldRetryPause
+import org.liaocl.careeyes.service.shouldWaitForPause
 
 class MediaPausePolicyTest {
     @Test
@@ -95,5 +98,36 @@ class MediaPausePolicyTest {
         assertFalse(shouldRecordPausedState(PlaybackState.STATE_NONE))
         assertFalse(shouldRecordPausedState(PlaybackState.STATE_ERROR))
         assertFalse(shouldRecordPausedState(null))
+    }
+
+    @Test
+    fun waitsWhileAnySessionStillReportsPlayback() {
+        assertTrue(shouldWaitForPause(listOf(PlaybackState.STATE_PAUSED, PlaybackState.STATE_PLAYING)))
+        assertTrue(shouldWaitForPause(listOf(PlaybackState.STATE_BUFFERING)))
+    }
+
+    @Test
+    fun stopsWaitingWhenNoSessionReportsPlayback() {
+        assertFalse(shouldWaitForPause(emptyList()))
+        assertFalse(
+            shouldWaitForPause(
+                listOf(
+                    PlaybackState.STATE_PAUSED,
+                    PlaybackState.STATE_STOPPED,
+                    PlaybackState.STATE_NONE,
+                    null,
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun pollSleepStaysInsideTheBudget() {
+        assertEquals(250L, pausePollSleepMs(1_000L, 250L))
+        assertEquals(120L, pausePollSleepMs(120L, 250L))
+        assertEquals(0L, pausePollSleepMs(0L, 250L))
+        assertEquals(0L, pausePollSleepMs(-5L, 250L))
+        assertEquals(0L, pausePollSleepMs(1_000L, 0L))
+        assertEquals(0L, pausePollSleepMs(1_000L, -1L))
     }
 }

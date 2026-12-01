@@ -56,3 +56,16 @@ fun shouldResumeState(state: Int?): Boolean = when (state) {
     PlaybackState.STATE_PLAYING, PlaybackState.STATE_BUFFERING, PlaybackState.STATE_ERROR -> false
     else -> true
 }
+
+/**
+ * Whether the pre-break pause pass should keep waiting for the touched sessions to stop.
+ *
+ * Only sessions that explicitly report playback can prove the pause has not taken effect yet;
+ * apps that keep their session in STOPPED/NONE give no feedback, so waiting longer would only
+ * delay the break screen.
+ */
+fun shouldWaitForPause(states: List<Int?>): Boolean = states.any { shouldRetryPause(it) }
+
+/** How long one more pre-break wait step may sleep; 0 means the budget is already used up. */
+fun pausePollSleepMs(remainingMs: Long, intervalMs: Long): Long =
+    if (intervalMs <= 0L) 0L else remainingMs.coerceIn(0L, intervalMs)
