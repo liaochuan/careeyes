@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import java.io.IOException
@@ -21,6 +22,13 @@ class StatsRepository(context: Context) {
         .map { preferences -> decodeStats(preferences[key]) }
         .stateIn(careEyesIoScope, SharingStarted.Eagerly, StatsData())
 
+    /** Reads persisted stats directly; unlike [stats], this never returns the initial default. */
+    suspend fun load(): StatsData = try {
+        decodeStats(appContext.careEyesDataStore.data.first()[key])
+    } catch (_: IOException) {
+        StatsData()
+    }
+
     suspend fun addFocusSeconds(seconds: Long) {
         if (seconds <= 0L) return
         appContext.careEyesDataStore.edit { preferences ->
@@ -29,10 +37,24 @@ class StatsRepository(context: Context) {
         }
     }
 
-    suspend fun recordBreak(completed: Boolean) {
+    /**
+     * Persists one break outcome in a single write. [fullScreen] marks a break that showed the
+     * full screen page, [interrupted] marks a completed break that was not effective rest.
+     */
+    suspend fun recordBreak(
+        completed: Boolean,
+        fullScreen: Boolean = false,
+        interrupted: Boolean = false,
+    ) {
         appContext.careEyesDataStore.edit { preferences ->
             val current = decodeStats(preferences[key])
-            preferences[key] = encode(current.recordBreak(completed = completed))
+            preferences[key] = encode(
+                current.recordBreak(
+                    completed = completed,
+                    fullScreen = fullScreen,
+                    interrupted = interrupted,
+                ),
+            )
         }
     }
 

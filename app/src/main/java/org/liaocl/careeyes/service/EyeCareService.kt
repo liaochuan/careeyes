@@ -26,20 +26,32 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.liaocl.careeyes.R
 import org.liaocl.careeyes.appContainer
 import org.liaocl.careeyes.data.AppSettings
+import org.liaocl.careeyes.data.Preset
+import org.liaocl.careeyes.data.ReminderStyle
 import org.liaocl.careeyes.data.SettingsRepository
 import org.liaocl.careeyes.data.StatsRepository
+import org.liaocl.careeyes.engine.BreakUi
 import org.liaocl.careeyes.engine.EyeCareEngine
 import org.liaocl.careeyes.engine.FrozenTimer
 import org.liaocl.careeyes.engine.PausedMode
 import org.liaocl.careeyes.engine.ScreenReturn
 import org.liaocl.careeyes.engine.TimerMode
+import org.liaocl.careeyes.engine.breakUiFor
+import org.liaocl.careeyes.engine.isBreakValid
+import org.liaocl.careeyes.engine.isNightWindow
+import org.liaocl.careeyes.engine.nextPauseReminderAt
+import org.liaocl.careeyes.engine.nextScheduleBoundaryMinute
+import org.liaocl.careeyes.engine.scheduledPresetId
 import org.liaocl.careeyes.engine.screenReturn
+import org.liaocl.careeyes.engine.shouldDeliverPauseReminder
 import org.liaocl.careeyes.engine.timedPauseExpired
 import org.liaocl.careeyes.util.BreakVibration
 import org.liaocl.careeyes.util.MediaPauseJournal
 import org.liaocl.careeyes.util.PermissionUtils
+import java.time.LocalTime
 import kotlin.math.roundToInt
 
 class EyeCareService : Service() {
@@ -59,6 +71,7 @@ class EyeCareService : Service() {
 
         private const val PAUSE_STOP_DELAY_MS = 15 * 60 * 1000L
         private const val MINUTE_MS = 60_000L
+        private const val FOCUS_FLUSH_INTERVAL_MS = 5 * 60 * 1000L
         private val MEDIA_RESUME_DELAYS_MS = longArrayOf(0L, 400L, 1_200L, 2_500L)
         private const val TAG = "CareEyes"
 
@@ -95,6 +108,12 @@ class EyeCareService : Service() {
     private var pauseStopJob: Job? = null
     private var pauseEndJob: Job? = null
     private var mediaPauseJob: Job? = null
+    private var pauseReminderJob: Job? = null
+    private var scheduleBoundaryJob: Job? = null
+    private var focusFlushJob: Job? = null
+
+    /** When the current pause began; the light reminder cadence is anchored on it. */
+    private var pauseStartedAt: Long = 0L
 
     /**
      * Packages this break paused, kept in memory only. Restoring it from storage allowed a later
@@ -119,8 +138,39 @@ class EyeCareService : Service() {
     private var screenOffAccumMs: Long = 0L
     private var pendingBreak = false
 
+    /**
+     * Whether the running break was started by the user. Restoring a break after the screen came
+     * back must not upgrade a light reminder to the full screen page, so the entry point is
+     * remembered for the whole break.
+     */
+    private var breakWasManual: Boolean = false
+
+    /**
+     * Whether the running break actually showed the full screen page. Light reminders never open
+     * it (a manual rest always does), and only full screen breaks can be an effective-rest rate.
+     */
+    private var breakWasFullScreen: Boolean = false
+
+    /**
+     * Whether the last focus cycle started inside the night window; null when the schedule is off.
+     * A manual preset pick stays until the window changes, not just until the next cycle.
+     */
+    private var lastScheduleWindow: Boolean? = null
+
+    /**
+     * Screen-off time banked during the current break and the start of an off stretch that is
+     * still running (0 = none). Only meaningful between startBreak() and recordCompletedBreak().
+     */
+    private var breakScreenOffMs: Long = 0L
+    private var breakScreenOffAt: Long = 0L
+
     private val keyguardManager by lazy { getSystemService(KeyguardManager::class.java) }
     private val powerManager by lazy { getSystemService(PowerManager::class.java) }
+
+    /** Created on first use so a full screen user never touches the overlay window at all. */
+    private var reminderBar: ReminderBar? = null
+
+    private fun bar(): ReminderBar = reminderBar ?: ReminderBar(this).also { reminderBar = it }
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -185,7 +235,11 @@ class EyeCareService : Service() {
         progressJob?.cancel()
         pauseStopJob?.cancel()
         pauseEndJob?.cancel()
+        pauseReminderJob?.cancel()
+        scheduleBoundaryJob?.cancel()
+        focusFlushJob?.cancel()
         breakFallbackJob?.cancel()
+        reminderBar?.hide()
         runCatching { unregisterReceiver(screenReceiver) }
         runCatching { NotificationManagerCompat.from(this).cancel(NotificationHelper.ID_PROGRESS) }
         scope.cancel()
@@ -202,9 +256,35 @@ class EyeCareService : Service() {
                 settings.pausedUntilEpochMs,
                 System.currentTimeMillis(),
             )
+            val startsFreshCycle = settings.running || pauseExpired
+            // Only a cold start that begins a fresh focus cycle is a schedule boundary. A stored
+            // pause keeps the preset it was paused with: prepare() clamps the saved remaining time
+            // to the new preset, so switching here would shorten the pause, and a manual choice
+            // made after the last boundary must survive a service restart.
+            if (startsFreshCycle) {
+                scheduledPreset(settings)?.let { preset ->
+                    if (preset.id != settings.selectedPresetId) {
+                        settings = settings.copy(selectedPresetId = preset.id)
+                        scope.launch {
+                            settingsRepository.update { it.copy(selectedPresetId = preset.id) }
+                        }
+                    }
+                }
+            }
+            // The cold start just applied the schedule, so the window it applied stays "current"
+            // and a preset picked by hand is not overridden again until the window changes.
+            lastScheduleWindow = if (settings.scheduleEnabled) {
+                isNightWindow(
+                    currentMinuteOfDay(),
+                    settings.nightStartMinute,
+                    settings.nightEndMinute,
+                )
+            } else {
+                null
+            }
             engine.prepare(
                 preset = settings.currentPreset(),
-                running = settings.running || pauseExpired,
+                running = startsFreshCycle,
                 savedRemainingMs = settings.pausedRemainingMs,
                 savedPausedMode = parsePausedMode(settings.pausedMode),
             )
@@ -228,7 +308,13 @@ class EyeCareService : Service() {
             if (engine.state.value.mode == TimerMode.PAUSED && frozenForScreenOff == null) {
                 schedulePauseEnd(settings.pausedUntilEpochMs)
                 schedulePauseStop()
+                pauseStartedAt = now()
+                restartPauseReminders()
             }
+            scheduleScheduleBoundary()
+            updateFocusFlushJob()
+            // A fresh install never hits reloadSettings, so arm the recaps on the first cold start.
+            SummaryAlarms.schedule(this, settings)
         }
     }
 
@@ -272,7 +358,9 @@ class EyeCareService : Service() {
                 }
             }
 
-            ACTION_START_BREAK -> startBreak()
+            // "Rest now" from the home page and the notification action are always a deliberate
+            // request, so they open the full screen break page whatever the stored style is.
+            ACTION_START_BREAK -> startBreak(manual = true)
             ACTION_SKIP_BREAK -> finishBreak(completed = false)
             ACTION_SET_PRESET -> if (presetId != null) applyPresetById(presetId)
             ACTION_RELOAD -> Unit
@@ -280,19 +368,103 @@ class EyeCareService : Service() {
     }
 
     private fun startFreshFocus() {
+        cancelPauseReminders()
+        cancelBreakNotification()
         val state = engine.state.value
         if (state.mode == TimerMode.BREAK) {
             finishBreak(completed = false)
             return
         }
         flushFocus()
-        engine.startFocus()
+        startFocusCycle()
         focusSegmentStart = now()
         pendingBreak = false
         persistRunning()
         dismissBreakActivity()
         resumePausedMedia("focusRestart")
         afterStateChange()
+    }
+
+    /**
+     * Drops a reminder left over from the pause; the main and progress notifications are the
+     * service's own state and stay untouched.
+     */
+    private fun cancelBreakNotification() {
+        if (!PermissionUtils.hasNotificationPermission(this)) return
+        NotificationManagerCompat.from(this).cancel(NotificationHelper.ID_BREAK)
+    }
+
+    private fun currentMinuteOfDay(): Int = LocalTime.now().let { it.hour * 60 + it.minute }
+
+    /**
+     * The preset the day/night schedule asks for right now, or null when the schedule is off or
+     * points at a preset that no longer exists. A blank day or night id keeps the current selection.
+     */
+    private fun scheduledPreset(settings: AppSettings): Preset? {
+        if (!settings.scheduleEnabled) return null
+        val day = settings.dayPresetId.ifBlank { settings.selectedPresetId }
+        val night = settings.nightPresetId.ifBlank { settings.selectedPresetId }
+        val id = scheduledPresetId(
+            currentMinuteOfDay(),
+            settings.nightStartMinute,
+            settings.nightEndMinute,
+            day,
+            night,
+        )
+        return settings.presets.firstOrNull { it.id == id }
+    }
+
+    /**
+     * Starts a new focus cycle, which is the only moment the schedule is allowed to change the
+     * preset: resuming a pause, restoring after the screen came back and the running focus cycle
+     * itself keep whatever preset they already had.
+     *
+     * The scheduled preset is applied only when the day/night window changed since the last cycle;
+     * otherwise a preset picked by hand would be undone at the next break.
+     */
+    private fun startFocusCycle() {
+        if (!settings.scheduleEnabled) {
+            lastScheduleWindow = null
+            engine.startFocus()
+            return
+        }
+        val night = isNightWindow(
+            currentMinuteOfDay(),
+            settings.nightStartMinute,
+            settings.nightEndMinute,
+        )
+        val windowChanged = lastScheduleWindow == null || lastScheduleWindow != night
+        lastScheduleWindow = night
+        val preset = if (windowChanged) scheduledPreset(settings) else null
+        if (preset != null && preset.id != engine.state.value.presetId) {
+            settings = settings.copy(selectedPresetId = preset.id)
+            scope.launch { settingsRepository.update { it.copy(selectedPresetId = preset.id) } }
+            engine.applyPreset(preset, startImmediately = true)
+        } else {
+            engine.startFocus()
+        }
+    }
+
+    /**
+     * Arms a single delay to the next window edge. The boundary only refreshes the notification;
+     * the preset itself changes when the next focus cycle starts, so no cycle is ever interrupted.
+     */
+    private fun scheduleScheduleBoundary() {
+        scheduleBoundaryJob?.cancel()
+        scheduleBoundaryJob = null
+        if (!settings.scheduleEnabled) return
+        val nowMinute = currentMinuteOfDay()
+        val nextMinute = nextScheduleBoundaryMinute(
+            nowMinute,
+            settings.nightStartMinute,
+            settings.nightEndMinute,
+        )
+        val waitMinutes = ((nextMinute - nowMinute + 1440) % 1440).coerceAtLeast(1)
+        scheduleBoundaryJob = scope.launch {
+            delay(waitMinutes * MINUTE_MS)
+            updateNotification()
+            scheduleScheduleBoundary()
+        }
     }
 
     private fun pauseTimer(minutes: Int? = null, skipBreak: Boolean = false) {
@@ -309,6 +481,8 @@ class EyeCareService : Service() {
         pendingBreak = false
         val pausedUntil = minutes?.let { System.currentTimeMillis() + it * MINUTE_MS } ?: 0L
         persistPaused(frozen, pausedUntil)
+        pauseStartedAt = now()
+        restartPauseReminders()
         cancelDeadline()
         dismissBreakActivity()
         updateNotification()
@@ -319,6 +493,8 @@ class EyeCareService : Service() {
     }
 
     private fun resumeTimer() {
+        cancelPauseReminders()
+        cancelBreakNotification()
         val state = engine.state.value
         if (state.mode != TimerMode.PAUSED) {
             if (state.mode == TimerMode.IDLE) startFreshFocus()
@@ -328,7 +504,7 @@ class EyeCareService : Service() {
         pauseEndJob?.cancel()
         if (state.remainingMs <= 0L) {
             if (state.pausedMode == PausedMode.FOCUS) {
-                startBreak()
+                startBreak(manual = false)
             } else {
                 finishBreak(completed = true)
             }
@@ -340,10 +516,15 @@ class EyeCareService : Service() {
         persistRunning()
         if (resumed.mode == TimerMode.FOCUS) resumePausedMedia("timerResume")
         afterStateChange()
-        if (resumed.mode == TimerMode.BREAK) launchBreakActivity()
+        if (resumed.mode == TimerMode.BREAK) showBreakReminder(manual = breakWasManual)
     }
 
-    private fun startBreak() {
+    private fun startBreak(manual: Boolean) {
+        cancelPauseReminders()
+        breakWasManual = manual
+        // A manual rest always gets the page; a scheduled one follows the stored style.
+        breakWasFullScreen =
+            manual || ReminderStyle.fromName(settings.reminderStyle) == ReminderStyle.FULL_SCREEN
         val state = engine.state.value
         if (state.mode == TimerMode.BREAK) {
             launchBreakActivity()
@@ -361,11 +542,23 @@ class EyeCareService : Service() {
         // must never drive a play request later.
         breakGeneration += 1
         pausedMediaPackages = emptySet()
+        // Rest accounting starts from zero for this break.
+        AppVisibility.resetBreakVisibleMs()
+        breakScreenOffMs = 0L
+        breakScreenOffAt = 0L
         persistRunning()
         afterStateChange()
+        val style = ReminderStyle.fromName(settings.reminderStyle)
+        if (!manual && style != ReminderStyle.FULL_SCREEN) {
+            // A light reminder never takes the screen, so there is nothing to hide behind the
+            // break page: skipping the media round trip keeps the reminder prompt.
+            mediaLog("breakStart pause skipped: light style=$style")
+            showBreakReminder(manual)
+            return
+        }
         if (!settings.pauseVideoDuringBreak) {
             mediaLog("breakStart pause disabled")
-            launchBreakActivity()
+            showBreakReminder(manual)
             return
         }
         val pausePackages = settings.pauseAppPackages
@@ -411,7 +604,7 @@ class EyeCareService : Service() {
             if (breakLaunchPendingGeneration == generation) {
                 breakLaunchPendingGeneration = -1
             }
-            launchBreakActivity()
+            showBreakReminder(manual)
             withContext(Dispatchers.IO) {
                 runCatching {
                     MediaPauseController.reassertPaused(
@@ -426,15 +619,21 @@ class EyeCareService : Service() {
     }
 
     private fun finishBreak(completed: Boolean) {
+        cancelPauseReminders()
         val state = engine.state.value
         val wasInBreak = state.mode == TimerMode.BREAK ||
             (state.mode == TimerMode.PAUSED && state.pausedMode == PausedMode.BREAK)
         if (!wasInBreak) return
 
-        scope.launch { statsRepository.recordBreak(completed = completed) }
+        if (completed) {
+            recordCompletedBreak()
+        } else {
+            scope.launch { statsRepository.recordBreak(completed = false) }
+            clearBreakRestAccounting()
+        }
 
         pendingBreak = false
-        engine.startFocus()
+        startFocusCycle()
         focusSegmentStart = now()
         persistRunning()
         dismissBreakActivity()
@@ -481,12 +680,25 @@ class EyeCareService : Service() {
         updateNotification()
         scheduleDeadline()
         updateProgressJob()
+        if (engine.state.value.mode == TimerMode.PAUSED && frozenForScreenOff == null) {
+            pauseStartedAt = now()
+            restartPauseReminders()
+            // Always re-evaluate the 15-minute stop: it is idempotent, and leaving an old job
+            // armed would kill the service before the first reminder of a pause that just got
+            // its reminders switched on.
+            schedulePauseStop()
+        }
+        scheduleScheduleBoundary()
+        SummaryAlarms.schedule(this, next)
+        updateFocusFlushJob()
     }
 
     private fun afterStateChange() {
         updateNotification()
         scheduleDeadline()
         updateProgressJob()
+        scheduleScheduleBoundary()
+        updateFocusFlushJob()
     }
 
     private fun scheduleDeadline() {
@@ -532,13 +744,14 @@ class EyeCareService : Service() {
             updateProgressJob()
             return
         }
-        startBreak()
+        startBreak(manual = false)
     }
 
     private fun onBreakFinished() {
-        scope.launch { statsRepository.recordBreak(completed = true) }
+        // Judged before startFocusCycle() switches the engine out of the break.
+        recordCompletedBreak()
         pendingBreak = false
-        engine.completeBreak()
+        startFocusCycle()
         focusSegmentStart = now()
         persistRunning()
         dismissBreakActivity()
@@ -555,21 +768,64 @@ class EyeCareService : Service() {
             val frozen = engine.pause() ?: return
             focusSegmentStart = null
             frozenForScreenOff = frozen
+            // state was captured before the pause, so it still names the mode the timer was in.
+            if (state.mode == TimerMode.BREAK) breakScreenOffAt = now()
             cancelDeadline()
             dismissBreakActivity()
             updateNotification()
             updateProgressJob()
-        } else if (frozenForScreenOff == null) {
-            return
+        } else {
+            val frozen = frozenForScreenOff ?: return
+            // A second screen-off inside the same break (screen back on but still locked, then off
+            // again) lands here: the engine is already PAUSED, so the branch above cannot see BREAK.
+            // It is still rest and must keep counting, or a long break reads as interrupted.
+            // breakScreenOffAt is only ever set while screenOffAt is 0, so this cannot restart a
+            // stretch that accumulateScreenOffTime() has not banked yet.
+            if (frozen.pausedMode == PausedMode.BREAK && breakScreenOffAt == 0L) {
+                breakScreenOffAt = now()
+            }
         }
         // Time spent on the lock screen while the display is on must not count as rest.
         screenOffAt = now()
     }
 
     private fun accumulateScreenOffTime() {
+        if (breakScreenOffAt != 0L) {
+            breakScreenOffMs += (now() - breakScreenOffAt).coerceAtLeast(0L)
+            breakScreenOffAt = 0L
+        }
         if (screenOffAt == 0L) return
         screenOffAccumMs += (now() - screenOffAt).coerceAtLeast(0L)
         screenOffAt = 0L
+    }
+
+    /**
+     * Records the break that is ending as a completed one. Must run while the engine still holds
+     * the break, because the judgement reads its length and the rest time banked for it. Full
+     * screen, completed and interrupted all land in a single write; a light reminder never shows
+     * the page, so it stays out of the effective-rate denominator.
+     */
+    private fun recordCompletedBreak() {
+        val state = engine.state.value
+        val screenOff = breakScreenOffMs +
+            if (breakScreenOffAt != 0L) now() - breakScreenOffAt else 0L
+        val fullScreen = breakWasFullScreen
+        val interrupted = fullScreen &&
+            !isBreakValid(AppVisibility.breakVisibleMs(), screenOff, state.breakDurationMs)
+        scope.launch {
+            statsRepository.recordBreak(
+                completed = true,
+                fullScreen = fullScreen,
+                interrupted = interrupted,
+            )
+        }
+        clearBreakRestAccounting()
+    }
+
+    private fun clearBreakRestAccounting() {
+        AppVisibility.resetBreakVisibleMs()
+        breakScreenOffMs = 0L
+        breakScreenOffAt = 0L
     }
 
     private fun restoreAfterScreenOn() {
@@ -578,7 +834,7 @@ class EyeCareService : Service() {
             screenOffAccumMs = 0L
             if (pendingBreak) {
                 pendingBreak = false
-                startBreak()
+                startBreak(manual = false)
             }
             return
         }
@@ -601,7 +857,7 @@ class EyeCareService : Service() {
                 frozenForScreenOff = null
                 if (pendingBreak) {
                     pendingBreak = false
-                    startBreak()
+                    startBreak(manual = false)
                     return
                 }
                 if (frozen.pausedMode == PausedMode.BREAK && frozen.remainingMs <= 0L) {
@@ -612,7 +868,7 @@ class EyeCareService : Service() {
                 focusSegmentStart = if (frozen.pausedMode == PausedMode.FOCUS) now() else null
                 persistRunning()
                 afterStateChange()
-                if (frozen.pausedMode == PausedMode.BREAK) launchBreakActivity()
+                if (frozen.pausedMode == PausedMode.BREAK) showBreakReminder(manual = breakWasManual)
             }
         }
     }
@@ -678,6 +934,8 @@ class EyeCareService : Service() {
 
     private fun schedulePauseStop() {
         pauseStopJob?.cancel()
+        // Light reminders need the service alive: stopping it would drop the scheduled delay.
+        if (settings.pauseReminders) return
         // A timed pause must keep the service alive so it can resume on time.
         if (settings.pausedUntilEpochMs > 0L) return
         pauseStopJob = scope.launch {
@@ -715,6 +973,59 @@ class EyeCareService : Service() {
         }
     }
 
+    /**
+     * Schedules the next light reminder of the current pause. Only one delay is pending at a time:
+     * the job waits for the next cadence point and re-arms itself, so nothing loops per second.
+     */
+    private fun restartPauseReminders() {
+        cancelPauseReminders()
+        if (!settings.pauseReminders) return
+        val cycleMs = settings.currentPreset().workMinutes * MINUTE_MS
+        if (cycleMs <= 0L) return
+        val started = pauseStartedAt
+        pauseReminderJob = scope.launch {
+            while (isActive && engine.state.value.mode == TimerMode.PAUSED) {
+                val wait = nextPauseReminderAt(started, cycleMs, now()) - now()
+                delay(wait.coerceAtLeast(1L))
+                if (engine.state.value.mode != TimerMode.PAUSED) break
+                val interactive = powerManager?.isInteractive != false
+                val locked = keyguardManager?.isKeyguardLocked == true
+                if (shouldDeliverPauseReminder(interactive, locked)) showPauseReminder()
+            }
+        }
+    }
+
+    private fun cancelPauseReminders() {
+        pauseReminderJob?.cancel()
+        pauseReminderJob = null
+    }
+
+    /**
+     * Nudges the user while the timer is paused: the bar never starts a break on its own, and
+     * "Keep paused" simply lets the next cycle remind again.
+     */
+    private fun showPauseReminder() {
+        val minutes = ((now() - pauseStartedAt) / MINUTE_MS).toInt()
+        val shown = Settings.canDrawOverlays(this) && bar().show(
+            title = getString(R.string.reminder_bar_paused_title, minutes),
+            primary = getString(R.string.notif_action_start_rest),
+            secondary = getString(R.string.reminder_bar_keep_paused),
+            onPrimary = { EyeCareService.start(this, ACTION_START_BREAK) },
+            onSecondary = { },
+            onContentClick = { EyeCareService.start(this, ACTION_START_BREAK) },
+            animate = !settings.einkMode,
+        )
+        if (!shown) {
+            // Without a usable bar the reminder would vanish silently. The generic light break
+            // notification is not usable here: it offers "skip" and opens the break page, neither
+            // of which is valid while the timer is paused.
+            notifySafely(
+                NotificationHelper.ID_BREAK,
+                NotificationHelper.buildPauseReminder(this, minutes),
+            )
+        }
+    }
+
     private fun persistRunning() {
         settings = settings.copy(running = true, pausedUntilEpochMs = 0L)
         scope.launch {
@@ -747,6 +1058,25 @@ class EyeCareService : Service() {
         val seconds = ((now() - start).coerceAtLeast(0L)) / 1000L
         if (seconds <= 0L) return
         scope.launch { statsRepository.addFocusSeconds(seconds) }
+    }
+
+    /**
+     * Persists the running focus segment every few minutes so a process kill loses at most one
+     * interval. Only one delay is pending at a time; every lifecycle point that changes the mode
+     * re-arms it through [afterStateChange], and a frozen or non-focus timer keeps it cancelled.
+     */
+    private fun updateFocusFlushJob() {
+        focusFlushJob?.cancel()
+        focusFlushJob = null
+        if (engine.state.value.mode != TimerMode.FOCUS || screenOffAt != 0L) return
+        focusFlushJob = scope.launch {
+            while (isActive) {
+                delay(FOCUS_FLUSH_INTERVAL_MS)
+                if (engine.state.value.mode != TimerMode.FOCUS) break
+                flushFocus()
+                focusSegmentStart = now()
+            }
+        }
     }
 
     /** Diagnostics for the media pause feature; only written while the user turned it on. */
@@ -836,6 +1166,32 @@ class EyeCareService : Service() {
     private fun isBreakLaunchPending(): Boolean =
         breakLaunchPendingGeneration == breakGeneration
 
+    /**
+     * Shows the break on the surface the reminder style asks for. A manual rest always gets the
+     * full screen page; only a scheduled break can be downgraded to the bar or a notification.
+     * A bar that cannot be shown falls back to the notification, so the reminder is never lost.
+     */
+    private fun showBreakReminder(manual: Boolean) {
+        val style = ReminderStyle.fromName(settings.reminderStyle)
+        when (breakUiFor(style, manual, Settings.canDrawOverlays(this))) {
+            BreakUi.FULL_SCREEN -> launchBreakActivity()
+            BreakUi.LIGHT_BAR -> {
+                val shown = bar().show(
+                    title = getString(R.string.reminder_bar_break_title),
+                    primary = getString(R.string.notif_action_start_rest),
+                    secondary = getString(R.string.reminder_bar_later),
+                    onPrimary = ::openBreakActivity,
+                    onSecondary = { },
+                    onContentClick = ::openBreakActivity,
+                    animate = !settings.einkMode,
+                )
+                if (!shown) postBreakLightNotification()
+            }
+
+            BreakUi.NOTIFICATION -> postBreakLightNotification()
+        }
+    }
+
     private fun launchBreakActivity() {
         if (!canLaunchBreak(engine.state.value.mode, isBreakLaunchPending())) return
         // Android 8.x still allows a foreground service to start an activity. On phones this
@@ -880,10 +1236,31 @@ class EyeCareService : Service() {
         return runCatching { startActivity(intent) }.isSuccess
     }
 
+    /** The bar was tapped, so the user asked for the break page itself. */
+    private fun openBreakActivity() {
+        // The bar can outlive the break it announced, and a stale tap must not open the page.
+        if (engine.state.value.mode != TimerMode.BREAK) return
+        if (!startBreakActivity()) {
+            Log.w(TAG, "break: bar action startActivity failed, posting notification")
+            postBreakFallbackNotification()
+        }
+    }
+
     private fun postBreakFallbackNotification() {
         notifySafely(
             NotificationHelper.ID_BREAK,
             NotificationHelper.buildBreakFallback(this, engine.snapshot(), settings.einkMode),
+        )
+    }
+
+    private fun postBreakLightNotification() {
+        if (!PermissionUtils.hasNotificationPermission(this)) {
+            // Without the permission the reminder would vanish without any trace.
+            Log.w(TAG, "break: light reminder skipped, notification permission missing")
+        }
+        notifySafely(
+            NotificationHelper.ID_BREAK,
+            NotificationHelper.buildBreakLight(this, engine.snapshot(), settings.einkMode),
         )
     }
 
@@ -898,6 +1275,7 @@ class EyeCareService : Service() {
 
     private fun dismissBreakActivity() {
         breakLaunchPendingGeneration = -1
+        reminderBar?.hide()
         runCatching {
             sendBroadcast(
                 Intent(BreakActivity.ACTION_DISMISS)

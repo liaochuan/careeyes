@@ -40,6 +40,62 @@ class StatsTest {
     }
 
     @Test
+    fun interruptedBreaksOnlyTouchTheirOwnCounter() {
+        val stats = StatsData()
+            .recordBreak(completed = true, date = today)
+            .recordBreak(completed = true, date = today)
+            .recordBreak(completed = false, date = today)
+            .recordBreak(completed = true, fullScreen = true, interrupted = true, date = today)
+        val day = stats.day(today)
+        assertEquals(1, day.breaksInterrupted)
+        assertEquals(3, day.breaksCompleted)
+        assertEquals(1, day.breaksSkipped)
+        assertEquals(3, day.restCount)
+    }
+
+    @Test
+    fun lightStyleBreaksStayOutOfTheFullScreenCounter() {
+        val stats = StatsData()
+            .recordBreak(completed = true, fullScreen = false, date = today)
+        val day = stats.day(today)
+        assertEquals(1, day.breaksCompleted)
+        assertEquals(0, day.breaksFullScreen)
+        assertEquals(0, day.breaksInterrupted)
+    }
+
+    @Test
+    fun interruptedBreaksDefaultToZeroForOlderDays() {
+        val day = DailyStats(date = today.toString(), breaksCompleted = 3)
+        assertEquals(0, day.breaksInterrupted)
+        assertEquals(0, day.breaksFullScreen)
+    }
+
+    @Test
+    fun totalInterruptedBreaksSumsAcrossDays() {
+        val stats = StatsData()
+            .recordBreak(completed = true, fullScreen = true, interrupted = true, date = today)
+            .recordBreak(completed = true, fullScreen = true, interrupted = true, date = today.minusDays(1))
+            .recordBreak(completed = true, fullScreen = true, interrupted = true, date = today.minusDays(1))
+            .recordBreak(completed = true, fullScreen = true, interrupted = true, date = today.minusDays(3))
+        assertEquals(4, stats.totalInterruptedBreaks())
+        assertEquals(4, stats.totalFullScreenBreaks())
+        assertEquals(4, stats.totalCompletedBreaks())
+        assertEquals(3, stats.days.count { it.breaksInterrupted > 0 })
+    }
+
+    @Test
+    fun totalFullScreenBreaksIgnoresLightStyleBreaks() {
+        val stats = StatsData()
+            .recordBreak(completed = true, fullScreen = true, date = today)
+            .recordBreak(completed = true, fullScreen = false, date = today)
+            .recordBreak(completed = true, fullScreen = true, interrupted = true, date = today.minusDays(1))
+            .recordBreak(completed = false, date = today.minusDays(2))
+        assertEquals(2, stats.totalFullScreenBreaks())
+        assertEquals(3, stats.totalCompletedBreaks())
+        assertEquals(1, stats.totalInterruptedBreaks())
+    }
+
+    @Test
     fun weeklyFillsMissingDaysAndOrdersAscending() {
         val stats = StatsData()
             .recordFocus(120, today.minusDays(2))

@@ -28,11 +28,13 @@ import androidx.compose.ui.unit.dp
 import org.liaocl.careeyes.R
 import org.liaocl.careeyes.data.DailyStats
 import org.liaocl.careeyes.data.StatsData
+import org.liaocl.careeyes.engine.validBreakRate
 import org.liaocl.careeyes.ui.components.AppCard
 import org.liaocl.careeyes.ui.components.ScreenScaffold
 import org.liaocl.careeyes.ui.components.SectionHeader
 import org.liaocl.careeyes.ui.components.StatCard
 import org.liaocl.careeyes.util.durationText
+import org.liaocl.careeyes.util.rateText
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -75,6 +77,23 @@ fun StatsScreen(
                     StatCard(
                         label = stringResource(R.string.stats_skipped),
                         value = today.breaksSkipped.toString(),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StatCard(
+                        label = stringResource(R.string.stats_valid_rate),
+                        value = rateText(
+                            context,
+                            validBreakRate(today.breaksFullScreen, today.breaksInterrupted),
+                        ),
+                        modifier = Modifier.weight(1f),
+                    )
+                    StatCard(
+                        label = stringResource(R.string.stats_interrupted),
+                        value = today.breaksInterrupted.toString(),
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -127,6 +146,17 @@ fun StatsScreen(
                     TotalRow(
                         label = stringResource(R.string.stats_total_rests),
                         value = stats.totalRestCount().toString(),
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    TotalRow(
+                        label = stringResource(R.string.stats_valid_rate),
+                        value = rateText(
+                            context,
+                            validBreakRate(
+                                stats.totalFullScreenBreaks(),
+                                stats.totalInterruptedBreaks(),
+                            ),
+                        ),
                     )
                     Spacer(Modifier.height(10.dp))
                     TotalRow(

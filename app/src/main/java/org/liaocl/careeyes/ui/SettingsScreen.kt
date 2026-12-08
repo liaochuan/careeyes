@@ -46,9 +46,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import android.app.TimePickerDialog
 import org.liaocl.careeyes.BuildConfig
 import org.liaocl.careeyes.R
 import org.liaocl.careeyes.data.AppSettings
+import org.liaocl.careeyes.data.ReminderStyle
 import org.liaocl.careeyes.data.parseTimedPauseMinutes
 import org.liaocl.careeyes.ui.components.AppCard
 import org.liaocl.careeyes.ui.components.LinkRow
@@ -62,6 +64,7 @@ import org.liaocl.careeyes.ui.theme.paletteSeed
 import org.liaocl.careeyes.util.PermissionSnapshot
 import org.liaocl.careeyes.util.PermissionUtils
 import org.liaocl.careeyes.util.loadInstalledLaunchableApps
+import org.liaocl.careeyes.util.openSystemEyeCareSettings
 
 @Composable
 fun SettingsScreen(
@@ -159,11 +162,201 @@ fun SettingsScreen(
                         },
                     )
                     SwitchRow(
+                        title = stringResource(R.string.settings_pause_reminders),
+                        description = stringResource(R.string.settings_pause_reminders_desc),
+                        checked = settings.pauseReminders,
+                        onCheckedChange = { checked ->
+                            onUpdateSettings { it.copy(pauseReminders = checked) }
+                        },
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = stringResource(R.string.settings_reminder_style),
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = stringResource(R.string.settings_reminder_style_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        item {
+                            DarkModeChip(
+                                label = stringResource(R.string.settings_reminder_full),
+                                selected = ReminderStyle.fromName(settings.reminderStyle) ==
+                                    ReminderStyle.FULL_SCREEN,
+                                onClick = {
+                                    onUpdateSettings {
+                                        it.copy(reminderStyle = ReminderStyle.FULL_SCREEN.name)
+                                    }
+                                },
+                            )
+                        }
+                        item {
+                            DarkModeChip(
+                                label = stringResource(R.string.settings_reminder_bar),
+                                selected = ReminderStyle.fromName(settings.reminderStyle) ==
+                                    ReminderStyle.LIGHT_BAR,
+                                onClick = {
+                                    onUpdateSettings {
+                                        it.copy(reminderStyle = ReminderStyle.LIGHT_BAR.name)
+                                    }
+                                },
+                            )
+                        }
+                        item {
+                            DarkModeChip(
+                                label = stringResource(R.string.settings_reminder_notification),
+                                selected = ReminderStyle.fromName(settings.reminderStyle) ==
+                                    ReminderStyle.NOTIFICATION_ONLY,
+                                onClick = {
+                                    onUpdateSettings {
+                                        it.copy(reminderStyle = ReminderStyle.NOTIFICATION_ONLY.name)
+                                    }
+                                },
+                            )
+                        }
+                    }
+                    SwitchRow(
+                        title = stringResource(R.string.settings_daily_summary),
+                        description = stringResource(R.string.settings_daily_summary_desc),
+                        checked = settings.dailySummaryEnabled,
+                        onCheckedChange = { checked ->
+                            onUpdateSettings { it.copy(dailySummaryEnabled = checked) }
+                        },
+                    )
+                    SwitchRow(
+                        title = stringResource(R.string.settings_weekly_summary),
+                        description = stringResource(R.string.settings_weekly_summary_desc),
+                        checked = settings.weeklySummaryEnabled,
+                        onCheckedChange = { checked ->
+                            onUpdateSettings { it.copy(weeklySummaryEnabled = checked) }
+                        },
+                    )
+                    SwitchRow(
+                        title = stringResource(R.string.settings_schedule),
+                        description = stringResource(R.string.settings_schedule_desc),
+                        checked = settings.scheduleEnabled,
+                        onCheckedChange = { checked ->
+                            onUpdateSettings {
+                                // A night-only setup would otherwise make the day scheme permanent,
+                                // so pin the current preset as the day scheme on the first switch-on.
+                                if (checked && it.dayPresetId.isBlank()) {
+                                    it.copy(scheduleEnabled = true, dayPresetId = it.selectedPresetId)
+                                } else {
+                                    it.copy(scheduleEnabled = checked)
+                                }
+                            }
+                        },
+                    )
+                    if (settings.scheduleEnabled) {
+                        SettingsValueRow(
+                            title = stringResource(R.string.settings_schedule_night_start),
+                            description = "",
+                            actionLabel = formatMinuteOfDay(settings.nightStartMinute),
+                            onClick = {
+                                TimePickerDialog(
+                                    context,
+                                    { _, hour, minute ->
+                                        onUpdateSettings { it.copy(nightStartMinute = hour * 60 + minute) }
+                                    },
+                                    settings.nightStartMinute / 60,
+                                    settings.nightStartMinute % 60,
+                                    true,
+                                ).show()
+                            },
+                        )
+                        SettingsValueRow(
+                            title = stringResource(R.string.settings_schedule_night_end),
+                            description = "",
+                            actionLabel = formatMinuteOfDay(settings.nightEndMinute),
+                            onClick = {
+                                TimePickerDialog(
+                                    context,
+                                    { _, hour, minute ->
+                                        onUpdateSettings { it.copy(nightEndMinute = hour * 60 + minute) }
+                                    },
+                                    settings.nightEndMinute / 60,
+                                    settings.nightEndMinute % 60,
+                                    true,
+                                ).show()
+                            },
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = stringResource(R.string.settings_schedule_day),
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            item {
+                                DarkModeChip(
+                                    label = stringResource(R.string.settings_schedule_follow_current),
+                                    selected = settings.dayPresetId.isBlank(),
+                                    onClick = {
+                                        onUpdateSettings { it.copy(dayPresetId = "") }
+                                    },
+                                )
+                            }
+                            items(settings.presets, key = { it.id }) { preset ->
+                                DarkModeChip(
+                                    label = preset.name,
+                                    selected = settings.dayPresetId == preset.id,
+                                    onClick = {
+                                        onUpdateSettings { it.copy(dayPresetId = preset.id) }
+                                    },
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = stringResource(R.string.settings_schedule_night),
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            item {
+                                DarkModeChip(
+                                    label = stringResource(R.string.settings_schedule_follow_current),
+                                    selected = settings.nightPresetId.isBlank(),
+                                    onClick = {
+                                        onUpdateSettings { it.copy(nightPresetId = "") }
+                                    },
+                                )
+                            }
+                            items(settings.presets, key = { it.id }) { preset ->
+                                DarkModeChip(
+                                    label = preset.name,
+                                    selected = settings.nightPresetId == preset.id,
+                                    onClick = {
+                                        onUpdateSettings { it.copy(nightPresetId = preset.id) }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    NavRow(
+                        title = stringResource(R.string.settings_system_eye_care),
+                        description = stringResource(R.string.settings_system_eye_care_desc),
+                        actionLabel = stringResource(R.string.action_open_settings),
+                        onClick = { openSystemEyeCareSettings(context) },
+                    )
+                    SwitchRow(
                         title = stringResource(R.string.settings_break_vibration),
                         description = stringResource(R.string.settings_break_vibration_desc),
                         checked = settings.vibrateWhenBreakEnds,
                         onCheckedChange = { checked ->
                             onUpdateSettings { it.copy(vibrateWhenBreakEnds = checked) }
+                        },
+                    )
+                    SwitchRow(
+                        title = stringResource(R.string.settings_ambient_tips),
+                        description = stringResource(R.string.settings_ambient_tips_desc),
+                        checked = settings.ambientTips,
+                        onCheckedChange = { checked ->
+                            onUpdateSettings { it.copy(ambientTips = checked) }
                         },
                     )
                     SwitchRow(
@@ -515,6 +708,10 @@ private fun DarkModeChip(label: String, selected: Boolean, onClick: () -> Unit) 
         label = { Text(label) },
     )
 }
+
+/** Minute of day as HH:mm; the schedule boundaries are stored as minutes since midnight. */
+private fun formatMinuteOfDay(minute: Int): String =
+    String.format("%02d:%02d", minute / 60, minute % 60)
 
 /** Row that opens a settings value dialog; mirrors the custom colour row. */
 @Composable

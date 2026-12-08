@@ -39,11 +39,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -63,10 +65,15 @@ import kotlinx.coroutines.isActive
 import org.liaocl.careeyes.R
 import org.liaocl.careeyes.appContainer
 import org.liaocl.careeyes.engine.TimerMode
+import org.liaocl.careeyes.engine.breakGuidePhase
 import org.liaocl.careeyes.ui.components.ProgressRing
 import org.liaocl.careeyes.ui.einkRefreshIntervalMs
 import org.liaocl.careeyes.ui.theme.CareEyesTheme
 import org.liaocl.careeyes.ui.theme.LocalEinkMode
+import org.liaocl.careeyes.util.AmbientLevel
+import org.liaocl.careeyes.util.ambientLevel
+import org.liaocl.careeyes.util.openDisplaySettings
+import org.liaocl.careeyes.util.readLuxOnce
 import kotlin.math.ceil
 
 class BreakActivity : ComponentActivity() {
@@ -111,8 +118,11 @@ class BreakActivity : ComponentActivity() {
             val settings by container.settingsRepository.settings.collectAsStateWithLifecycle()
             CareEyesTheme(settings.copy(einkMode = eink)) {
                 val eink = LocalEinkMode.current
+                val context = LocalContext.current
                 val runtime by container.engine.state.collectAsStateWithLifecycle()
                 var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+                // Null until the single sensor read lands; the page then keeps its normal subtitle.
+                var ambient by remember { mutableStateOf<AmbientLevel?>(null) }
                 val lifecycleOwner = LocalLifecycleOwner.current
 
                 LaunchedEffect(runtime.mode, runtime.deadlineElapsedMs, lifecycleOwner, eink) {
@@ -138,12 +148,26 @@ class BreakActivity : ComponentActivity() {
                 val remaining = runtime.remainingAt(now)
                 val seconds = ceil(remaining / 1000.0).toInt().coerceAtLeast(0)
                 val progress = 1f - runtime.progressAt(now)
+                // E-ink must not rotate text: keep the first guidance line for the whole break.
+                val guidePhase = if (eink) 0 else breakGuidePhase(runtime.breakDurationMs - remaining)
+
+                // One sensor read per break page: registered, first value or 500 ms, unregistered.
+                // E-ink never touches the sensor. The switch is read from storage because the
+                // collected StateFlow starts at the default and would bypass a user who turned it off.
+                LaunchedEffect(Unit) {
+                    if (!eink && container.settingsRepository.load().ambientTips) {
+                        ambient = ambientLevel(readLuxOnce(context))
+                    }
+                }
 
                 BreakContent(
                     presetName = runtime.presetName,
                     seconds = seconds,
                     progress = progress,
                     timedPauseMinutes = settings.timedPauseMinutes,
+                    guidePhase = guidePhase,
+                    ambientLevel = ambient,
+                    onOpenDisplaySettings = { openDisplaySettings(context) },
                     onPauseTimed = { pauseBreak(settings.timedPauseMinutes) },
                     onPauseIndefinite = { pauseBreak(null) },
                     onSkip = ::skipBreak,
@@ -213,6 +237,9 @@ private fun BreakContent(
     seconds: Int,
     progress: Float,
     timedPauseMinutes: Int,
+    guidePhase: Int,
+    ambientLevel: AmbientLevel?,
+    onOpenDisplaySettings: () -> Unit,
     onPauseTimed: () -> Unit,
     onPauseIndefinite: () -> Unit,
     onSkip: () -> Unit,
@@ -286,13 +313,48 @@ private fun BreakContent(
             )
             if (!eink) {
                 Spacer(Modifier.height(10.dp))
+                // The ambient hint only replaces the subtitle; ring, guidance and buttons stay.
                 Text(
-                    text = stringResource(R.string.break_subtitle),
+                    text = stringResource(
+                        when (ambientLevel) {
+                            AmbientLevel.DARK -> R.string.break_ambient_dark
+                            AmbientLevel.DIM -> R.string.break_ambient_dim
+                            else -> R.string.break_subtitle
+                        },
+                    ),
                     style = MaterialTheme.typography.bodyLarge,
                     color = colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                 )
+                if (ambientLevel == AmbientLevel.DARK || ambientLevel == AmbientLevel.DIM) {
+                    TextButton(onClick = onOpenDisplaySettings) {
+                        Text(stringResource(R.string.break_open_display))
+                    }
+                }
             }
+            Spacer(Modifier.height(if (eink) 12.dp else 20.dp))
+            if (!eink) {
+                Text(
+                    text = stringResource(R.string.break_guide_title),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colorScheme.primary,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(6.dp))
+            }
+            Text(
+                text = stringResource(
+                    when (guidePhase) {
+                        0 -> R.string.break_guide_far
+                        1 -> R.string.break_guide_blink
+                        2 -> R.string.break_guide_roll
+                        else -> R.string.break_guide_breathe
+                    },
+                ),
+                style = MaterialTheme.typography.bodyLarge,
+                color = colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
             Spacer(Modifier.height(if (eink) 16.dp else 36.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),

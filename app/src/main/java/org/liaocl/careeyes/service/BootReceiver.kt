@@ -20,6 +20,8 @@ class BootReceiver : BroadcastReceiver() {
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
                 val settings = context.appContainer.settingsRepository.load()
+                // Alarms do not survive a reboot or an update, so re-arm them either way.
+                runCatching { SummaryAlarms.schedule(context, settings) }
                 if (shouldRestoreAfterBoot(settings)) {
                     runCatching { EyeCareService.start(context, EyeCareService.ACTION_ENSURE) }
                 }
