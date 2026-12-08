@@ -42,8 +42,8 @@ val requestedAbis = (providers.gradleProperty("abi").orNull ?: "arm64-v8a")
     .distinct()
 require(requestedAbis.isNotEmpty()) { "No ABI specified. Use -Pabi=arm64-v8a or -Pabi=arm64-v8a,x86_64." }
 
-val appVersionCode = 1
-val appVersionNameValue = "1.0.0"
+val appVersionCode = 2
+val appVersionNameValue = "1.1.0"
 
 android {
     namespace = "org.liaocl.careeyes"

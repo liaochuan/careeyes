@@ -54,7 +54,7 @@ APK：
 
 - Debug：`app/build/outputs/apk/debug/app-debug.apk`
 - Release：`app/build/outputs/apk/release/app-release.apk`
-- 打包：`dist/careeyes-1.0.0-1-arm64-v8a.apk`
+- 打包：`dist/careeyes-1.1.0-2-arm64-v8a.apk`
 
 ## 签名
 

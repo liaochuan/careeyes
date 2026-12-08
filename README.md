@@ -38,7 +38,7 @@ APK：
 
 - Debug：`app/build/outputs/apk/debug/app-debug.apk`
 - Release：`app/build/outputs/apk/release/app-release.apk`（已签名，可直接安装）
-- 打包输出：`dist/careeyes-1.0.0-1-arm64-v8a.apk`
+- 打包输出：`dist/careeyes-1.1.0-2-arm64-v8a.apk`
 
 ## 打包脚本
 
